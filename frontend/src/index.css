@@ -1,0 +1,12 @@
+@import "tailwindcss";
+
+@theme {
+  --color-farmora-green: #2f6b3a;
+  --color-farmora-gold: #d4a017;
+  --color-farmora-cream: #faf7f0;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, "Segoe UI", Roboto, sans-serif;
+}
