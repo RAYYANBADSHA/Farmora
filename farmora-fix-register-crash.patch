@@ -1,0 +1,33 @@
+diff --git a/backend/users/serializers.py b/backend/users/serializers.py
+index ced464d..156c73a 100644
+--- a/backend/users/serializers.py
++++ b/backend/users/serializers.py
+@@ -29,15 +29,25 @@ class RegisterSerializer(serializers.ModelSerializer):
+         return attrs
+ 
+     def create(self, validated_data):
++        # phone_number and cnic_number both have unique=True at the DB
++        # level. Postgres allows any number of NULLs under a unique
++        # constraint, but treats '' as a real, comparable value — so if two
++        # users both leave a field blank, they'd collide on '' and the
++        # second registration would fail with an IntegrityError. Normalize
++        # blank strings to None here so "not provided" is stored the way
++        # the unique constraint actually expects it.
++        def blank_to_none(value):
++            return value if value else None
++
+         user = User.objects.create_user(
+             username=validated_data["username"],
+             email=validated_data["email"],
+             password=validated_data["password"],
+             role=validated_data.get("role", User.Role.BUYER),
+-            phone_number=validated_data.get("phone_number"),
++            phone_number=blank_to_none(validated_data.get("phone_number")),
+             location=validated_data.get("location", ""),
+-            cnic_number=validated_data.get("cnic_number"),
+-            pvmc_license_number=validated_data.get("pvmc_license_number"),
++            cnic_number=blank_to_none(validated_data.get("cnic_number")),
++            pvmc_license_number=validated_data.get("pvmc_license_number") or "",
+             specialization=validated_data.get("specialization", ""),
+         )
+         return user

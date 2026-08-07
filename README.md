@@ -9,14 +9,27 @@ Vet-on-Demand consultations.
 - **Frontend:** React (Vite) + Tailwind CSS
 - **Infra:** Docker Compose (local), designed for Railway/AWS EC2 deployment
 
-## Project status: Phase 0 — Foundation
+## Project status: Phase 1 — Core Marketplace (Timed Auction & Bidding) ✅
+
 Implemented so far:
-- Custom `User` model with role-based accounts (Buyer / Seller / Vet / Admin), CNIC + PVMC verification fields
-- JWT authentication (register, login, refresh, profile) at `/api/auth/`
-- `Listing` + `ListingImage` models with AI-result fields pre-wired (health status, predicted price range) for later phases
-- Listing CRUD + search/filter/ordering API at `/api/listings/`
-- React app with auth context, auto token-refresh axios client, Login/Register/Home pages
-- Full Docker Compose setup (Postgres, Redis, backend, frontend)
+- **Phase 0:** Custom `User` model (Buyer/Seller/Vet/Admin roles, CNIC + PVMC verification), JWT auth, `Listing` model + CRUD/search API, React auth flow, Docker Compose.
+- **Phase 1:**
+  - `Bid` model + `/api/listings/<id>/bids/` — enforces: must exceed current highest bid (or starting price), auction must be ACTIVE and not expired, sellers can't bid on their own listings.
+  - **Live bidding over WebSockets** (Django Channels) — every connected client sees new bids instantly, no polling. JWT-authenticated WebSocket connections (`config/jwt_auth_middleware.py`).
+  - **Outbid notifications** — the previous highest bidder is notified in-app the moment they're outbid (`Notification` model + `/api/notifications/`).
+  - **Automatic auction closing** — a scheduler service (`auction-scheduler` in docker-compose) checks every 30s for expired auctions, determines the winner, marks the listing `SOLD`, and notifies both winner and seller. (This simple loop is fine for now; swap for Celery Beat before production scale.)
+  - **Admin approval workflow** — new listings start as `PENDING_REVIEW`; approve/reject them from Django admin (`/admin/`) using the bulk actions on the Listings page. Full custom admin panel UI is a later module.
+  - Frontend: `CreateListing` page (sellers), `ListingDetail` page with live bid history and a WebSocket-connected bidding form.
+
+## How to test Phase 1 end-to-end
+
+1. `docker compose up --build` (now starts 5 containers: db, redis, backend, auction-scheduler, frontend)
+2. Register **two accounts**: one Seller, one Buyer (use the role picker on `/register`)
+3. As the Seller: click **"List an Animal"**, choose **Timed Auction**, set the deadline a few minutes out, upload a photo, publish
+4. Go to `localhost:8000/admin/`, log in as your superuser, open **Listings**, select the new listing, run the **"Approve selected listings"** action
+5. As the Buyer: open the listing, place a bid — it should appear instantly in Bid History
+6. Open the same listing in **two browser tabs** (or two browsers) logged in as different users — place a bid in one tab and confirm it appears live in the other, without refreshing
+7. Wait for the auction deadline to pass (check within ~30s after) — the listing should flip to `SOLD` in admin, and both buyer/seller should have a new row in `/api/notifications/`
 
 ## Getting Started (Docker — recommended)
 
@@ -84,7 +97,7 @@ farmora/
 ```
 
 ## Roadmap (next steps)
-1. **Phase 1 — Core Marketplace:** Timed Auction/Bidding (Channels), Messaging, Reviews, Admin Panel
+1. ~~**Phase 1 — Core Marketplace:** Timed Auction/Bidding (Channels)~~ ✅ done. Still pending in this phase: Messaging, Reviews, full Admin Panel dashboard.
 2. **Phase 2 — AI Modules:** Price Prediction (Random Forest), Recommendation Engine, Fraud Detection (Isolation Forest), Disease Detection (Vision API + CNN), Diet Engine, Gemini Chatbot
 3. **Phase 3 — Vet-on-Demand:** video consultation, appointment booking, PDF prescriptions, JazzCash/EasyPaisa payments
 4. **Phase 4 — Hardening:** automated tests, rate limiting, monitoring, CI/CD, production deployment

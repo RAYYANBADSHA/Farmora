@@ -25,13 +25,25 @@ INSTALLED_APPS = [
     # third party
     "rest_framework",
     "rest_framework_simplejwt",
+    "rest_framework_simplejwt.token_blacklist",
     "django_filters",
     "corsheaders",
     "channels",
     # local apps
     "users",
     "listings",
+    "bidding",
+    "notifications",
+    "messaging",
+    "reviews",
+    "nutrition",
+    "vet",
 ]
+
+# Video calling provider for Vet-on-Demand — see vet/video.py. "stub" ships
+# a fully working booking/confirm/join flow with no external RTC network;
+# swap to "agora" or "daily" once API keys exist.
+VIDEO_PROVIDER = "stub"
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
@@ -97,12 +109,19 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
+# Identity/verification documents (CNIC, PVMC license) live here instead of
+# MEDIA_ROOT. This directory is never mounted under any public URL — the
+# only way to read a file from it is through the authenticated
+# users.views.ServeVerificationDocument view, which checks that the
+# requester is either the document's owner or staff.
+PRIVATE_MEDIA_ROOT = BASE_DIR / "private_media"
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # --- Django REST Framework ---
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
-        "rest_framework_simplejwt.authentication.JWTAuthentication",
+        "config.jwt_enforcement.EnforcingJWTAuthentication",
     ),
     "DEFAULT_PERMISSION_CLASSES": (
         "rest_framework.permissions.IsAuthenticated",
@@ -110,6 +129,19 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 20,
     "DEFAULT_FILTER_BACKENDS": ("django_filters.rest_framework.DjangoFilterBackend",),
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.AnonRateThrottle",
+        "rest_framework.throttling.UserRateThrottle",
+        "rest_framework.throttling.ScopedRateThrottle",
+    ),
+    "DEFAULT_THROTTLE_RATES": {
+        "anon": "30/min",
+        "user": "120/min",
+        # Tighter, endpoint-specific limits for sensitive actions:
+        "login": "10/min",
+        "register": "10/hour",
+        "bid": "30/min",
+    },
 }
 
 # --- JWT ---
@@ -133,6 +165,20 @@ CHANNEL_LAYERS = {
         "CONFIG": {"hosts": [config("REDIS_URL", default="redis://localhost:6379")]},
     }
 }
+
+# --- Email ---
+# Defaults to printing emails to the console/log instead of sending them —
+# safe for local dev, and honest: nothing here pretends to deliver real
+# email until real SMTP credentials are set via env vars in production.
+EMAIL_BACKEND = config(
+    "EMAIL_BACKEND", default="django.core.mail.backends.console.EmailBackend"
+)
+EMAIL_HOST = config("EMAIL_HOST", default="")
+EMAIL_PORT = config("EMAIL_PORT", default=587, cast=int)
+EMAIL_HOST_USER = config("EMAIL_HOST_USER", default="")
+EMAIL_HOST_PASSWORD = config("EMAIL_HOST_PASSWORD", default="")
+EMAIL_USE_TLS = config("EMAIL_USE_TLS", default=True, cast=bool)
+DEFAULT_FROM_EMAIL = config("DEFAULT_FROM_EMAIL", default="Farmora <noreply@farmora.dev>")
 
 # --- Security hardening (auto-enabled when DEBUG=False) ---
 if not DEBUG:

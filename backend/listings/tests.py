@@ -1,3 +1,159 @@
-from django.test import TestCase
+import io
 
-# Create your tests here.
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.cache import cache
+from django.test import TestCase
+from PIL import Image
+from rest_framework.test import APIClient
+
+from users.models import User
+from .models import Listing
+
+
+def make_image(name="t.jpg"):
+    buf = io.BytesIO()
+    Image.new("RGB", (10, 10), "green").save(buf, format="JPEG")
+    buf.seek(0)
+    return SimpleUploadedFile(name, buf.read(), content_type="image/jpeg")
+
+
+class ListingCreationTests(TestCase):
+    def setUp(self):
+        cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
+        self.client = APIClient()
+        self.seller = User.objects.create_user(
+            username="lseller", password="p12345678", role=User.Role.TRADER, cnic_number="1"
+        )
+        r = self.client.post("/api/auth/login/", {"username": "lseller", "password": "p12345678"}, format="json")
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+
+    def _payload(self, **overrides):
+        payload = {
+            "title": "Test Cow", "animal_type": "COW", "age_months": 20, "weight_kg": "250.00",
+            "purpose": "DAIRY", "listing_mode": "FIXED", "starting_price": "50000.00",
+            "location": "Lahore", "uploaded_images": [make_image()],
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_create_listing_returns_id_in_response(self):
+        r = self.client.post("/api/listings/", self._payload(), format="multipart")
+        self.assertEqual(r.status_code, 201)
+        self.assertIn("id", r.json())
+
+    def test_unverified_seller_listing_is_pending_review(self):
+        r = self.client.post("/api/listings/", self._payload(), format="multipart")
+        self.assertEqual(r.json()["status"], "PENDING_REVIEW")
+
+    def test_cnic_verified_seller_auto_approved(self):
+        self.seller.cnic_verified = True
+        self.seller.save()
+        r = self.client.post("/api/listings/", self._payload(title="Verified Cow"), format="multipart")
+        self.assertEqual(r.json()["status"], "ACTIVE")
+
+    def test_auction_requires_deadline(self):
+        r = self.client.post("/api/listings/", self._payload(listing_mode="AUCTION", auction_deadline=""), format="multipart")
+        self.assertEqual(r.status_code, 400)
+
+    def test_invalid_video_format_rejected_and_no_orphan_listing_created(self):
+        bad_video = SimpleUploadedFile("clip.exe", b"not-a-video", content_type="application/octet-stream")
+        r = self.client.post("/api/listings/", self._payload(title="Bad Video Listing", uploaded_video=bad_video), format="multipart")
+        self.assertEqual(r.status_code, 400)
+        self.assertFalse(Listing.objects.filter(title="Bad Video Listing").exists())
+
+
+class ListingModificationRuleTests(TestCase):
+    """The can_be_modified rule: editable/closeable only before a bid
+    exists, per spec 6.1's exact wording."""
+
+    def setUp(self):
+        cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
+        self.client = APIClient()
+        self.seller = User.objects.create_user(username="mseller", password="p12345678", role=User.Role.TRADER, cnic_number="1", cnic_verified=True)
+        self.buyer = User.objects.create_user(username="mbuyer", password="p12345678", role=User.Role.TRADER)
+        self.listing = Listing.objects.create(
+            seller=self.seller, title="Auction Cow", animal_type="COW", age_months=1, weight_kg=1,
+            purpose="MEAT", listing_mode="AUCTION", starting_price=1000, location="L",
+            status=Listing.Status.ACTIVE, auction_deadline="2030-01-01T00:00:00Z",
+        )
+
+    def _auth_as(self, username):
+        r = self.client.post("/api/auth/login/", {"username": username, "password": "p12345678"}, format="json")
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+
+    def test_owner_can_edit_before_any_bid(self):
+        self._auth_as("mseller")
+        r = self.client.patch(f"/api/listings/{self.listing.id}/", {"title": "Edited"}, format="json")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["title"], "Edited")
+
+    def test_edit_requeues_active_listing_for_review(self):
+        self._auth_as("mseller")
+        r = self.client.patch(f"/api/listings/{self.listing.id}/", {"title": "Edited"}, format="json")
+        self.assertEqual(r.json()["status"], "PENDING_REVIEW")
+
+    def test_owner_can_close_before_any_bid(self):
+        self._auth_as("mseller")
+        r = self.client.post(f"/api/listings/{self.listing.id}/close/")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["status"], "CLOSED")
+
+    def test_edit_blocked_once_a_bid_exists(self):
+        self._auth_as("mbuyer")
+        self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "2000"}, format="json")
+        self._auth_as("mseller")
+        r = self.client.patch(f"/api/listings/{self.listing.id}/", {"title": "Should Fail"}, format="json")
+        self.assertEqual(r.status_code, 400)
+
+    def test_close_blocked_once_a_bid_exists(self):
+        self._auth_as("mbuyer")
+        self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "2000"}, format="json")
+        self._auth_as("mseller")
+        r = self.client.post(f"/api/listings/{self.listing.id}/close/")
+        self.assertEqual(r.status_code, 400)
+
+    def test_different_seller_cannot_close_someone_elses_listing(self):
+        other = User.objects.create_user(username="other_seller", password="p12345678", role=User.Role.TRADER, cnic_number="2")
+        self._auth_as("other_seller")
+        r = self.client.post(f"/api/listings/{self.listing.id}/close/")
+        self.assertEqual(r.status_code, 404)
+
+
+class ListingVisibilityTests(TestCase):
+    """Non-active listings must not leak to the public or to unrelated users."""
+
+    def setUp(self):
+        cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
+        self.client = APIClient()
+        self.seller = User.objects.create_user(username="vseller", password="p12345678", role=User.Role.TRADER, cnic_number="1")
+        self.other_buyer = User.objects.create_user(username="obuyer", password="p12345678", role=User.Role.TRADER)
+        self.pending = Listing.objects.create(
+            seller=self.seller, title="Unapproved", animal_type="COW", age_months=1, weight_kg=1,
+            purpose="MEAT", listing_mode="FIXED", starting_price=1000, location="L",
+            status=Listing.Status.PENDING_REVIEW,
+        )
+
+    def test_anonymous_cannot_see_pending_listing(self):
+        r = self.client.get(f"/api/listings/{self.pending.id}/")
+        self.assertEqual(r.status_code, 404)
+
+    def test_unrelated_authenticated_user_cannot_see_pending_listing(self):
+        r = self.client.post("/api/auth/login/", {"username": "obuyer", "password": "p12345678"}, format="json")
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+        r = self.client.get(f"/api/listings/{self.pending.id}/")
+        self.assertEqual(r.status_code, 404)
+
+    def test_owner_can_see_own_pending_listing(self):
+        r = self.client.post("/api/auth/login/", {"username": "vseller", "password": "p12345678"}, format="json")
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+        r = self.client.get(f"/api/listings/{self.pending.id}/")
+        self.assertEqual(r.status_code, 200)
+
+    def test_anonymous_can_view_bid_history_of_active_listing(self):
+        active = Listing.objects.create(
+            seller=self.seller, title="Active Auction", animal_type="COW", age_months=1, weight_kg=1,
+            purpose="MEAT", listing_mode="AUCTION", starting_price=1000, location="L",
+            status=Listing.Status.ACTIVE, auction_deadline="2030-01-01T00:00:00Z",
+        )
+        r = self.client.get(f"/api/listings/{active.id}/bids/")
+        self.assertEqual(r.status_code, 200)

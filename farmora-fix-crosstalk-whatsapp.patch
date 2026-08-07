@@ -1,0 +1,349 @@
+diff --git a/frontend/src/components/layout/Header.jsx b/frontend/src/components/layout/Header.jsx
+index b95628e..8a5edc8 100644
+--- a/frontend/src/components/layout/Header.jsx
++++ b/frontend/src/components/layout/Header.jsx
+@@ -113,9 +113,11 @@ function MessagesLink() {
+ 
+   useEffect(() => {
+     window.addEventListener("focus", refresh);
++    window.addEventListener("farmora:messages-read", refresh);
+     const interval = setInterval(refresh, MESSAGE_BADGE_POLL_MS);
+     return () => {
+       window.removeEventListener("focus", refresh);
++      window.removeEventListener("farmora:messages-read", refresh);
+       clearInterval(interval);
+     };
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+diff --git a/frontend/src/hooks/useConversationSocket.js b/frontend/src/hooks/useConversationSocket.js
+index 4816601..76e25a6 100644
+--- a/frontend/src/hooks/useConversationSocket.js
++++ b/frontend/src/hooks/useConversationSocket.js
+@@ -7,14 +7,21 @@ const STABLE_CONNECTION_MS = 3000; // must stay open this long before we conside
+ /**
+  * Connects to a conversation's live chat channel. Reconnects automatically
+  * on drop, with exponential backoff that only resets once a connection has
+- * proven stable (stayed open for STABLE_CONNECTION_MS) — otherwise a
+- * connection that keeps dying quickly (a flapping proxy, a server hiccup)
+- * would reconnect in a tight fast loop forever instead of backing off.
++ * proven stable.
++ *
++ * Guards every callback with an `isCurrent` flag scoped to this specific
++ * effect run. This matters more than it looks: calling socket.close() does
++ * NOT close the connection instantly — there's a brief window where an
++ * already-in-flight message can still fire onmessage on the OLD socket
++ * after a newer effect (e.g. the user switched to a different
++ * conversation) has already started. Without this guard, that stray
++ * message gets delivered into whatever conversation is active NOW, not
++ * the one it actually belongs to — a real cross-conversation leak this
++ * project hit.
+  *
+  * onReconnect fires after a successful reconnect (not the first connect)
+  * so the caller can resync anything that may have been missed while
+- * disconnected — WebSocket delivery here is best-effort, not guaranteed,
+- * so a resync-on-reconnect is what makes delivery actually reliable.
++ * disconnected.
+  */
+ export function useConversationSocket(conversationId, onMessage, onReconnect) {
+   const [connected, setConnected] = useState(false);
+@@ -22,43 +29,40 @@ export function useConversationSocket(conversationId, onMessage, onReconnect) {
+   const reconnectAttempt = useRef(0);
+   const reconnectTimer = useRef(null);
+   const stableTimer = useRef(null);
+-  const hasConnectedBefore = useRef(false);
+-  const closedByEffect = useRef(false);
+ 
+   useEffect(() => {
+     if (!conversationId) return;
+-    closedByEffect.current = false;
+-    hasConnectedBefore.current = false;
+-    reconnectAttempt.current = 0;
++
++    let isCurrent = true; // flipped false in cleanup; every callback checks this first
++    let hasConnectedBefore = false;
+ 
+     const connect = () => {
++      if (!isCurrent) return;
+       const token = localStorage.getItem("access_token");
+       const socket = new WebSocket(`${WS_BASE}/ws/conversation/${conversationId}/${token ? `?token=${token}` : ""}`);
+       socketRef.current = socket;
+ 
+       socket.onopen = () => {
++        if (!isCurrent) return;
+         setConnected(true);
+-        if (hasConnectedBefore.current) {
+-          onReconnect?.();
+-        }
+-        hasConnectedBefore.current = true;
++        if (hasConnectedBefore) onReconnect?.();
++        hasConnectedBefore = true;
+ 
+-        // Only reset the backoff counter once this connection has proven
+-        // it can stay open — otherwise a connection that opens and
+-        // immediately dies repeatedly would reset to a 1s retry every
+-        // time, reconnecting (and resyncing) in a fast, visible loop.
+         clearTimeout(stableTimer.current);
+         stableTimer.current = setTimeout(() => {
+-          reconnectAttempt.current = 0;
++          if (isCurrent) reconnectAttempt.current = 0;
+         }, STABLE_CONNECTION_MS);
+       };
+ 
+-      socket.onmessage = (event) => onMessage(JSON.parse(event.data));
++      socket.onmessage = (event) => {
++        if (!isCurrent) return; // the critical guard — see comment above
++        onMessage(JSON.parse(event.data));
++      };
+ 
+       socket.onclose = () => {
++        if (!isCurrent) return;
+         setConnected(false);
+         clearTimeout(stableTimer.current);
+-        if (closedByEffect.current) return; // deliberate close (unmount/conversation switch) — don't reconnect
+ 
+         const delay = Math.min(1000 * 2 ** reconnectAttempt.current, MAX_RECONNECT_DELAY_MS);
+         reconnectAttempt.current += 1;
+@@ -69,7 +73,7 @@ export function useConversationSocket(conversationId, onMessage, onReconnect) {
+     connect();
+ 
+     return () => {
+-      closedByEffect.current = true;
++      isCurrent = false;
+       clearTimeout(reconnectTimer.current);
+       clearTimeout(stableTimer.current);
+       socketRef.current?.close();
+diff --git a/frontend/src/pages/Messages.jsx b/frontend/src/pages/Messages.jsx
+index d29411c..55e599c 100644
+--- a/frontend/src/pages/Messages.jsx
++++ b/frontend/src/pages/Messages.jsx
+@@ -8,6 +8,7 @@ import EmptyState from "../components/ui/EmptyState";
+ import ErrorState from "../components/ui/ErrorState";
+ 
+ const CONVERSATIONS_REFRESH_MIN_INTERVAL_MS = 2000;
++const NEAR_BOTTOM_THRESHOLD_PX = 120;
+ 
+ export default function Messages() {
+   const { user } = useAuth();
+@@ -19,20 +20,19 @@ export default function Messages() {
+   const [messages, setMessages] = useState([]);
+   const [threadStatus, setThreadStatus] = useState("idle");
+   const [draft, setDraft] = useState("");
++  const [hasNewBelow, setHasNewBelow] = useState(false); // WhatsApp-style "new messages" indicator when scrolled up
+   const bottomRef = useRef(null);
++  const scrollContainerRef = useRef(null);
+   const lastConversationsRefresh = useRef(0);
+   const lastMessageId = useRef(null);
++  const isNearBottomRef = useRef(true);
+ 
+-  // Refreshes the sidebar (last message preview, unread badges) without
+-  // touching which conversation is currently selected — a separate,
+-  // reactive effect below handles auto-selection. Throttled so a burst of
+-  // messages doesn't fire a request per message.
+   const loadConversations = ({ force = false } = {}) => {
+     const now = Date.now();
+     if (!force && now - lastConversationsRefresh.current < CONVERSATIONS_REFRESH_MIN_INTERVAL_MS) return;
+     lastConversationsRefresh.current = now;
+ 
+-    setListStatus((prev) => (prev === "ready" ? prev : "loading")); // don't flash "loading" over an already-populated list
++    setListStatus((prev) => (prev === "ready" ? prev : "loading"));
+     return client
+       .get("/messaging/conversations/")
+       .then(({ data }) => {
+@@ -47,9 +47,6 @@ export default function Messages() {
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, []);
+ 
+-  // Auto-select a conversation whenever there isn't one active — not just
+-  // on first load, so navigating to a bare /messages (e.g. the header
+-  // "Messages" link, which has no ?c=) still lands on a real thread.
+   useEffect(() => {
+     if (!activeId && conversations.length > 0) {
+       setSearchParams({ c: conversations[0].id }, { replace: true });
+@@ -57,30 +54,29 @@ export default function Messages() {
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, [activeId, conversations]);
+ 
+-  // The ONLY function that shows a loading state and replaces the message
+-  // list outright — used exclusively for the first load of a newly
+-  // selected conversation. Every other refresh path below merges instead.
+   const loadThread = () => {
+     if (!activeId) return;
+-    lastMessageId.current = null; // reset so switching threads still scrolls to bottom on first load
++    lastMessageId.current = null;
++    isNearBottomRef.current = true;
+     setThreadStatus("loading");
+     client
+       .get(`/messaging/conversations/${activeId}/messages/`)
+       .then(({ data }) => {
+         setMessages(data.results ?? data);
+         setThreadStatus("ready");
++        // Opening a thread marks its messages read server-side immediately
++        // (see MessageListCreateView.get_queryset). Reflect that in the UI
++        // right away instead of waiting for the next poll/focus/socket
++        // event to notice — that delay was the "takes a while to clear"
++        // behavior reported.
++        setConversations((prev) => prev.map((c) => (c.id === activeId ? { ...c, unread_count: 0 } : c)));
++        window.dispatchEvent(new CustomEvent("farmora:messages-read"));
+       })
+       .catch(() => setThreadStatus("error"));
+   };
+ 
+   useEffect(loadThread, [activeId]);
+ 
+-  // Silent resync: fetches the current thread and merges in anything new,
+-  // without ever clearing what's already on screen. Used for WebSocket
+-  // reconnects and window-focus — both of these can fire repeatedly, and
+-  // wiping the visible chat back to a "loading" state on every one of them
+-  // is exactly what made the page look like it was "refreshing itself"
+-  // and losing messages.
+   const resyncThread = () => {
+     if (!activeId) return;
+     client
+@@ -90,13 +86,10 @@ export default function Messages() {
+         setMessages((prev) => {
+           const known = new Set(prev.map((m) => m.id));
+           const merged = [...prev, ...fetched.filter((m) => !known.has(m.id))];
+-          // Keep chronological order in case anything arrived out of sequence.
+           return merged.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+         });
+       })
+-      .catch(() => {
+-        /* best-effort — the next resync attempt will catch up */
+-      });
++      .catch(() => {});
+   };
+ 
+   useEffect(() => {
+@@ -109,11 +102,6 @@ export default function Messages() {
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, [activeId]);
+ 
+-  // Belt-and-suspenders: silently resync every few seconds regardless of
+-  // WebSocket state. Live delivery should make this a no-op almost all the
+-  // time (nothing new to merge), but it means messages still show up for
+-  // both parties within a few seconds even in the worst case where the
+-  // WebSocket isn't delivering for some environment-specific reason.
+   useEffect(() => {
+     if (!activeId) return;
+     const interval = setInterval(resyncThread, 5000);
+@@ -121,26 +109,55 @@ export default function Messages() {
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, [activeId]);
+ 
++  const scrollToBottom = (behavior = "smooth") => {
++    bottomRef.current?.scrollIntoView({ behavior });
++    setHasNewBelow(false);
++  };
++
++  // WhatsApp-style scroll behavior: only force-scroll to the bottom when a
++  // new message arrives if the reader was already down there, or if it's
++  // their own message they just sent. If they've scrolled up to read
++  // history, a new message no longer yanks them back down — it shows a
++  // small "new messages" indicator instead, same as every real chat app.
+   useEffect(() => {
+-    const latest = messages[messages.length - 1]?.id ?? null;
+-    if (latest && latest !== lastMessageId.current) {
+-      lastMessageId.current = latest;
+-      bottomRef.current?.scrollIntoView({ behavior: "smooth" });
++    const latest = messages[messages.length - 1] ?? null;
++    if (!latest || latest.id === lastMessageId.current) return;
++
++    const isFirstLoadOfThread = lastMessageId.current === null;
++    const isOwnMessage = latest.sender_username === user?.username;
++    lastMessageId.current = latest.id;
++
++    if (isFirstLoadOfThread || isOwnMessage || isNearBottomRef.current) {
++      scrollToBottom(isFirstLoadOfThread ? "auto" : "smooth");
++    } else {
++      setHasNewBelow(true);
+     }
++    // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, [messages]);
+ 
+-  // Appends a single message only if we don't already have one with that
+-  // id — needed because a message can arrive two ways: directly from our
+-  // own POST response, and via the WebSocket echo.
++  const handleScroll = () => {
++    const el = scrollContainerRef.current;
++    if (!el) return;
++    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
++    isNearBottomRef.current = distanceFromBottom < NEAR_BOTTOM_THRESHOLD_PX;
++    if (isNearBottomRef.current) setHasNewBelow(false);
++  };
++
++  // A message can arrive two ways (our own POST response, and the
++  // WebSocket echo) and dedup handles that — but it's also a second,
++  // independent safety check against ever showing a message that doesn't
++  // actually belong to the conversation currently open, on top of the fix
++  // in useConversationSocket itself.
+   const appendMessage = (msg) => {
++    if (msg.conversation && msg.conversation !== activeId) return;
+     setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+-    loadConversations(); // throttled internally — see above
++    loadConversations();
+   };
+ 
+   useConversationSocket(
+     activeId,
+     (msg) => appendMessage(msg),
+-    () => resyncThread() // reconnect resync is now silent, never blanks the screen
++    () => resyncThread()
+   );
+ 
+   const sendMessage = async (e) => {
+@@ -152,7 +169,7 @@ export default function Messages() {
+       const { data } = await client.post(`/messaging/conversations/${activeId}/messages/`, { body });
+       appendMessage(data);
+     } catch {
+-      setDraft(body); // put it back so the user doesn't lose what they typed
++      setDraft(body);
+     }
+   };
+ 
+@@ -162,7 +179,6 @@ export default function Messages() {
+     <div className="min-h-screen bg-paper">
+       <Header />
+       <div className="max-w-6xl mx-auto px-6 py-8 grid md:grid-cols-[280px_1fr] gap-6" style={{ minHeight: "70vh" }}>
+-        {/* Conversation list */}
+         <aside className="border border-line bg-paper-raised overflow-y-auto">
+           {listStatus === "loading" && conversations.length === 0 && <p className="p-4 text-sm text-ink/40">Loading…</p>}
+           {listStatus === "error" && <ErrorState onRetry={() => loadConversations({ force: true })} />}
+@@ -193,8 +209,7 @@ export default function Messages() {
+           ))}
+         </aside>
+ 
+-        {/* Thread */}
+-        <div className="border border-line bg-paper-raised flex flex-col">
++        <div className="border border-line bg-paper-raised flex flex-col relative">
+           {!activeId ? (
+             <div className="flex-1 flex items-center justify-center">
+               <EmptyState title="Select a conversation" description="Choose a thread from the left to view messages." />
+@@ -205,7 +220,12 @@ export default function Messages() {
+                 <p className="font-medium text-ink">{activeConversation?.listing_title}</p>
+               </div>
+ 
+-              <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2" aria-live="polite">
++              <div
++                ref={scrollContainerRef}
++                onScroll={handleScroll}
++                className="flex-1 overflow-y-auto px-4 py-3 space-y-2"
++                aria-live="polite"
++              >
+                 {threadStatus === "loading" && <p className="text-sm text-ink/40">Loading…</p>}
+                 {threadStatus === "error" && <ErrorState onRetry={loadThread} />}
+                 {threadStatus === "ready" &&
+@@ -224,6 +244,15 @@ export default function Messages() {
+                 <div ref={bottomRef} />
+               </div>
+ 
++              {hasNewBelow && (
++                <button
++                  onClick={() => scrollToBottom()}
++                  className="absolute bottom-20 left-1/2 -translate-x-1/2 bg-ink text-paper text-xs px-3 py-1.5 shadow-float"
++                >
++                  New messages ↓
++                </button>
++              )}
++
+               <form onSubmit={sendMessage} className="border-t border-line p-3 flex gap-2">
+                 <input
+                   type="text"

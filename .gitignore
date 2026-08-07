@@ -8,6 +8,7 @@ db.sqlite3
 # Django
 backend/staticfiles/
 backend/media/
+backend/private_media/
 .env
 *.env
 !.env.example

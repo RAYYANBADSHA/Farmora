@@ -1,0 +1,231 @@
+diff --git a/frontend/src/hooks/useConversationSocket.js b/frontend/src/hooks/useConversationSocket.js
+index 5a63995..4816601 100644
+--- a/frontend/src/hooks/useConversationSocket.js
++++ b/frontend/src/hooks/useConversationSocket.js
+@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from "react";
+ 
+ const WS_BASE = import.meta.env.VITE_WS_URL || "ws://localhost:8000";
+ const MAX_RECONNECT_DELAY_MS = 10000;
++const STABLE_CONNECTION_MS = 3000; // must stay open this long before we consider it "healthy" and reset backoff
+ 
+ /**
+  * Connects to a conversation's live chat channel. Reconnects automatically
+- * on drop (exponential backoff, capped) — a WebSocket can close for
+- * reasons that have nothing to do with the conversation (a network blip,
+- * a server redeploy, an idle timeout), and without reconnect logic the
+- * chat silently stops updating with no indication to the user.
++ * on drop, with exponential backoff that only resets once a connection has
++ * proven stable (stayed open for STABLE_CONNECTION_MS) — otherwise a
++ * connection that keeps dying quickly (a flapping proxy, a server hiccup)
++ * would reconnect in a tight fast loop forever instead of backing off.
+  *
+  * onReconnect fires after a successful reconnect (not the first connect)
+  * so the caller can resync anything that may have been missed while
+@@ -20,6 +21,7 @@ export function useConversationSocket(conversationId, onMessage, onReconnect) {
+   const socketRef = useRef(null);
+   const reconnectAttempt = useRef(0);
+   const reconnectTimer = useRef(null);
++  const stableTimer = useRef(null);
+   const hasConnectedBefore = useRef(false);
+   const closedByEffect = useRef(false);
+ 
+@@ -40,13 +42,22 @@ export function useConversationSocket(conversationId, onMessage, onReconnect) {
+           onReconnect?.();
+         }
+         hasConnectedBefore.current = true;
+-        reconnectAttempt.current = 0;
++
++        // Only reset the backoff counter once this connection has proven
++        // it can stay open — otherwise a connection that opens and
++        // immediately dies repeatedly would reset to a 1s retry every
++        // time, reconnecting (and resyncing) in a fast, visible loop.
++        clearTimeout(stableTimer.current);
++        stableTimer.current = setTimeout(() => {
++          reconnectAttempt.current = 0;
++        }, STABLE_CONNECTION_MS);
+       };
+ 
+       socket.onmessage = (event) => onMessage(JSON.parse(event.data));
+ 
+       socket.onclose = () => {
+         setConnected(false);
++        clearTimeout(stableTimer.current);
+         if (closedByEffect.current) return; // deliberate close (unmount/conversation switch) — don't reconnect
+ 
+         const delay = Math.min(1000 * 2 ** reconnectAttempt.current, MAX_RECONNECT_DELAY_MS);
+@@ -60,6 +71,7 @@ export function useConversationSocket(conversationId, onMessage, onReconnect) {
+     return () => {
+       closedByEffect.current = true;
+       clearTimeout(reconnectTimer.current);
++      clearTimeout(stableTimer.current);
+       socketRef.current?.close();
+     };
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+diff --git a/frontend/src/pages/Messages.jsx b/frontend/src/pages/Messages.jsx
+index 5383614..1f8d17f 100644
+--- a/frontend/src/pages/Messages.jsx
++++ b/frontend/src/pages/Messages.jsx
+@@ -7,6 +7,8 @@ import Header from "../components/layout/Header";
+ import EmptyState from "../components/ui/EmptyState";
+ import ErrorState from "../components/ui/ErrorState";
+ 
++const CONVERSATIONS_REFRESH_MIN_INTERVAL_MS = 2000;
++
+ export default function Messages() {
+   const { user } = useAuth();
+   const [searchParams, setSearchParams] = useSearchParams();
+@@ -18,12 +20,18 @@ export default function Messages() {
+   const [threadStatus, setThreadStatus] = useState("idle");
+   const [draft, setDraft] = useState("");
+   const bottomRef = useRef(null);
++  const lastConversationsRefresh = useRef(0);
+ 
+   // Refreshes the sidebar (last message preview, unread badges) without
+   // touching which conversation is currently selected — a separate,
+-  // reactive effect below handles auto-selection.
+-  const loadConversations = () => {
+-    setListStatus("loading");
++  // reactive effect below handles auto-selection. Throttled so a burst of
++  // messages doesn't fire a request per message.
++  const loadConversations = ({ force = false } = {}) => {
++    const now = Date.now();
++    if (!force && now - lastConversationsRefresh.current < CONVERSATIONS_REFRESH_MIN_INTERVAL_MS) return;
++    lastConversationsRefresh.current = now;
++
++    setListStatus((prev) => (prev === "ready" ? prev : "loading")); // don't flash "loading" over an already-populated list
+     return client
+       .get("/messaging/conversations/")
+       .then(({ data }) => {
+@@ -34,15 +42,13 @@ export default function Messages() {
+   };
+ 
+   useEffect(() => {
+-    loadConversations();
++    loadConversations({ force: true });
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, []);
+ 
+   // Auto-select a conversation whenever there isn't one active — not just
+-  // on first load. Previously this only ran inside loadConversations' one-
+-  // time mount effect, so navigating to a bare /messages (e.g. the header
+-  // "Messages" link, which has no ?c=) left activeId empty forever with
+-  // nothing to re-select it, making the thread appear to "disappear".
++  // on first load, so navigating to a bare /messages (e.g. the header
++  // "Messages" link, which has no ?c=) still lands on a real thread.
+   useEffect(() => {
+     if (!activeId && conversations.length > 0) {
+       setSearchParams({ c: conversations[0].id }, { replace: true });
+@@ -50,6 +56,9 @@ export default function Messages() {
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, [activeId, conversations]);
+ 
++  // The ONLY function that shows a loading state and replaces the message
++  // list outright — used exclusively for the first load of a newly
++  // selected conversation. Every other refresh path below merges instead.
+   const loadThread = () => {
+     if (!activeId) return;
+     setThreadStatus("loading");
+@@ -64,41 +73,68 @@ export default function Messages() {
+ 
+   useEffect(loadThread, [activeId]);
+ 
++  // Silent resync: fetches the current thread and merges in anything new,
++  // without ever clearing what's already on screen. Used for WebSocket
++  // reconnects and window-focus — both of these can fire repeatedly, and
++  // wiping the visible chat back to a "loading" state on every one of them
++  // is exactly what made the page look like it was "refreshing itself"
++  // and losing messages.
++  const resyncThread = () => {
++    if (!activeId) return;
++    client
++      .get(`/messaging/conversations/${activeId}/messages/`)
++      .then(({ data }) => {
++        const fetched = data.results ?? data;
++        setMessages((prev) => {
++          const known = new Set(prev.map((m) => m.id));
++          const merged = [...prev, ...fetched.filter((m) => !known.has(m.id))];
++          // Keep chronological order in case anything arrived out of sequence.
++          return merged.sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
++        });
++      })
++      .catch(() => {
++        /* best-effort — the next resync attempt will catch up */
++      });
++  };
++
+   useEffect(() => {
+     const handleFocus = () => {
+-      loadThread();
+-      loadConversations();
++      resyncThread();
++      loadConversations({ force: true });
+     };
+     window.addEventListener("focus", handleFocus);
+     return () => window.removeEventListener("focus", handleFocus);
+     // eslint-disable-next-line react-hooks/exhaustive-deps
+   }, [activeId]);
+ 
++  // Belt-and-suspenders: silently resync every few seconds regardless of
++  // WebSocket state. Live delivery should make this a no-op almost all the
++  // time (nothing new to merge), but it means messages still show up for
++  // both parties within a few seconds even in the worst case where the
++  // WebSocket isn't delivering for some environment-specific reason.
++  useEffect(() => {
++    if (!activeId) return;
++    const interval = setInterval(resyncThread, 5000);
++    return () => clearInterval(interval);
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [activeId]);
++
+   useEffect(() => {
+     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+   }, [messages]);
+ 
+-  // Appends a message only if we don't already have one with the same id —
+-  // needed because a message can arrive two ways: directly from our own
+-  // POST response, and via the WebSocket echo. Without dedup, the sender
+-  // would see their own message twice.
++  // Appends a single message only if we don't already have one with that
++  // id — needed because a message can arrive two ways: directly from our
++  // own POST response, and via the WebSocket echo.
+   const appendMessage = (msg) => {
+     setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+-    // The sidebar (last message preview, unread badge) was previously only
+-    // ever fetched once on mount, so it never reflected new activity —
+-    // only the header's separate notification bell updated live. Refresh
+-    // it whenever a message is sent or received in the open thread.
+-    loadConversations();
++    loadConversations(); // throttled internally — see above
+   };
+ 
+   useConversationSocket(
+     activeId,
+     (msg) => appendMessage(msg),
+-    // If the socket had to reconnect (dropped and came back), resync the
+-    // whole thread — WebSocket delivery isn't guaranteed, so anything sent
+-    // while we were disconnected needs to be caught up via a real fetch,
+-    // not assumed to have arrived.
+-    () => loadThread()
++    () => resyncThread() // reconnect resync is now silent, never blanks the screen
+   );
+ 
+   const sendMessage = async (e) => {
+@@ -108,9 +144,6 @@ export default function Messages() {
+     setDraft("");
+     try {
+       const { data } = await client.post(`/messaging/conversations/${activeId}/messages/`, { body });
+-      // Add it locally right away — don't wait for the WebSocket to echo it
+-      // back. The dedup in appendMessage means if the echo does arrive
+-      // too, it's a no-op rather than a duplicate.
+       appendMessage(data);
+     } catch {
+       setDraft(body); // put it back so the user doesn't lose what they typed
+@@ -126,7 +159,7 @@ export default function Messages() {
+         {/* Conversation list */}
+         <aside className="border border-line bg-paper-raised overflow-y-auto">
+           {listStatus === "loading" && conversations.length === 0 && <p className="p-4 text-sm text-ink/40">Loading…</p>}
+-          {listStatus === "error" && <ErrorState onRetry={loadConversations} />}
++          {listStatus === "error" && <ErrorState onRetry={() => loadConversations({ force: true })} />}
+           {listStatus === "ready" && conversations.length === 0 && (
+             <p className="p-4 text-sm text-ink/40">No conversations yet.</p>
+           )}

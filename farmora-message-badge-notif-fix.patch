@@ -1,0 +1,211 @@
+diff --git a/backend/messaging/urls.py b/backend/messaging/urls.py
+index f65b655..1bd81f2 100644
+--- a/backend/messaging/urls.py
++++ b/backend/messaging/urls.py
+@@ -1,10 +1,11 @@
+ from django.urls import path
+ 
+-from .views import ConversationListCreateView, MessageListCreateView
++from .views import ConversationListCreateView, MessageListCreateView, UnreadMessageCountView
+ 
+ app_name = "messaging"
+ 
+ urlpatterns = [
+     path("conversations/", ConversationListCreateView.as_view(), name="conversation-list-create"),
+     path("conversations/<uuid:conversation_id>/messages/", MessageListCreateView.as_view(), name="message-list-create"),
++    path("unread-count/", UnreadMessageCountView.as_view(), name="unread-count"),
+ ]
+diff --git a/backend/messaging/views.py b/backend/messaging/views.py
+index 73a7b99..ab035ae 100644
+--- a/backend/messaging/views.py
++++ b/backend/messaging/views.py
+@@ -4,6 +4,7 @@ from django.db.models import Count, Prefetch, Q
+ from django.shortcuts import get_object_or_404
+ from rest_framework import generics, permissions
+ from rest_framework.response import Response
++from rest_framework.views import APIView
+ 
+ from listings.models import Listing
+ from notifications.models import Notification
+@@ -70,6 +71,23 @@ class ConversationListCreateView(generics.ListCreateAPIView):
+         return Response(serializer.data, status=201)
+ 
+ 
++class UnreadMessageCountView(APIView):
++    """Total unread messages across every conversation the user is part of
++    — backs the unread badge on the Messages nav link, mirroring the
++    notification bell's badge."""
++    permission_classes = [permissions.IsAuthenticated]
++
++    def get(self, request):
++        user = request.user
++        count = (
++            Message.objects.filter(Q(conversation__buyer=user) | Q(conversation__seller=user))
++            .filter(is_read=False)
++            .exclude(sender=user)
++            .count()
++        )
++        return Response({"unread_count": count})
++
++
+ class MessageListCreateView(generics.ListCreateAPIView):
+     """Message history + send, scoped to one conversation. 404s (not 403)
+     if the requester isn't a participant, so it doesn't confirm whether a
+diff --git a/backend/notifications/urls.py b/backend/notifications/urls.py
+index 4ce41fd..a053bb7 100644
+--- a/backend/notifications/urls.py
++++ b/backend/notifications/urls.py
+@@ -1,10 +1,11 @@
+ from django.urls import path
+ 
+-from .views import NotificationListView, MarkNotificationReadView
++from .views import NotificationListView, MarkNotificationReadView, MarkAllNotificationsReadView
+ 
+ app_name = "notifications"
+ 
+ urlpatterns = [
+     path("", NotificationListView.as_view(), name="list"),
+     path("<uuid:pk>/read/", MarkNotificationReadView.as_view(), name="mark-read"),
++    path("mark-all-read/", MarkAllNotificationsReadView.as_view(), name="mark-all-read"),
+ ]
+diff --git a/backend/notifications/views.py b/backend/notifications/views.py
+index 8459271..98f19db 100644
+--- a/backend/notifications/views.py
++++ b/backend/notifications/views.py
+@@ -22,3 +22,11 @@ class MarkNotificationReadView(APIView):
+         if not updated:
+             return Response({"detail": "Not found."}, status=404)
+         return Response({"detail": "Marked as read."})
++
++
++class MarkAllNotificationsReadView(APIView):
++    permission_classes = [permissions.IsAuthenticated]
++
++    def post(self, request):
++        updated = Notification.objects.filter(user=request.user, is_read=False).update(is_read=True)
++        return Response({"marked_read": updated})
+diff --git a/frontend/src/components/layout/Header.jsx b/frontend/src/components/layout/Header.jsx
+index f78182e..b95628e 100644
+--- a/frontend/src/components/layout/Header.jsx
++++ b/frontend/src/components/layout/Header.jsx
+@@ -10,6 +10,8 @@ const DASHBOARD_ROUTE = {
+   SELLER: "/dashboard/seller",
+ };
+ 
++const MESSAGE_BADGE_POLL_MS = 15000;
++
+ function NotificationBell() {
+   const { user } = useAuth();
+   const [notifications, setNotifications] = useState([]);
+@@ -35,10 +37,11 @@ function NotificationBell() {
+ 
+   const unreadCount = notifications.filter((n) => !n.is_read).length;
+ 
+-  const markRead = async (id) => {
+-    setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, is_read: true } : n)));
++  const markAllRead = async () => {
++    if (unreadCount === 0) return;
++    setNotifications((prev) => prev.map((n) => ({ ...n, is_read: true })));
+     try {
+-      await client.post(`/notifications/${id}/read/`);
++      await client.post("/notifications/mark-all-read/");
+     } catch {
+       /* non-critical — local state already updated, will re-sync on next load */
+     }
+@@ -49,7 +52,14 @@ function NotificationBell() {
+   return (
+     <div className="relative" ref={panelRef}>
+       <button
+-        onClick={() => setOpen((o) => !o)}
++        onClick={() => {
++          const willOpen = !open;
++          setOpen(willOpen);
++          // Opening the panel is "seeing" the notifications — mark them all
++          // read then, rather than requiring a click on each one
++          // individually (which was the previous, confusing behavior).
++          if (willOpen) markAllRead();
++        }}
+         aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ""}`}
+         className="relative text-ink/70 hover:text-ink text-sm"
+       >
+@@ -67,15 +77,9 @@ function NotificationBell() {
+             <p className="p-4 text-sm text-ink/40">No notifications yet.</p>
+           ) : (
+             notifications.slice(0, 15).map((n) => (
+-              <button
+-                key={n.id}
+-                onClick={() => markRead(n.id)}
+-                className={`w-full text-left px-4 py-3 border-b border-line text-sm hover:bg-paper transition ${
+-                  n.is_read ? "text-ink/50" : "text-ink font-medium"
+-                }`}
+-              >
++              <div key={n.id} className="w-full text-left px-4 py-3 border-b border-line text-sm text-ink/70">
+                 {n.message}
+-              </button>
++              </div>
+             ))
+           )}
+         </div>
+@@ -84,6 +88,51 @@ function NotificationBell() {
+   );
+ }
+ 
++function MessagesLink() {
++  const { user } = useAuth();
++  const [unreadCount, setUnreadCount] = useState(0);
++
++  const refresh = () => {
++    if (!user) return;
++    client
++      .get("/messaging/unread-count/")
++      .then(({ data }) => setUnreadCount(data.unread_count))
++      .catch(() => {
++        /* non-critical — badge just won't update this cycle */
++      });
++  };
++
++  useEffect(refresh, [user]);
++
++  // A new message triggers a NEW_MESSAGE notification — use that as a
++  // signal to refresh the badge, rather than opening a second WebSocket
++  // connection just for this.
++  useNotificationSocket(!!user, (notification) => {
++    if (notification.notification_type === "NEW_MESSAGE") refresh();
++  });
++
++  useEffect(() => {
++    window.addEventListener("focus", refresh);
++    const interval = setInterval(refresh, MESSAGE_BADGE_POLL_MS);
++    return () => {
++      window.removeEventListener("focus", refresh);
++      clearInterval(interval);
++    };
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [user]);
++
++  return (
++    <Link to="/messages" className="relative text-ink/70 hover:text-ink">
++      Messages
++      {unreadCount > 0 && (
++        <span className="absolute -top-1.5 -right-3 bg-clay text-paper text-[10px] rounded-full w-4 h-4 flex items-center justify-center">
++          {unreadCount > 9 ? "9+" : unreadCount}
++        </span>
++      )}
++    </Link>
++  );
++}
++
+ export default function Header() {
+   const { user, logout } = useAuth();
+ 
+@@ -102,9 +151,7 @@ export default function Header() {
+                 Dashboard
+               </Link>
+             )}
+-            <Link to="/messages" className="text-ink/70 hover:text-ink">
+-              Messages
+-            </Link>
++            <MessagesLink />
+             {user.role === "SELLER" && (
+               <Link to="/listings/new">
+                 <Button size="compact">List an Animal</Button>

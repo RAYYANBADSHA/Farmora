@@ -1,0 +1,833 @@
+diff --git a/.github/workflows/tests.yml b/.github/workflows/tests.yml
+new file mode 100644
+index 0000000..a53676e
+--- /dev/null
++++ b/.github/workflows/tests.yml
+@@ -0,0 +1,76 @@
++name: Backend Tests
++
++on:
++  push:
++    branches: ["**"]
++  pull_request:
++    branches: ["**"]
++
++jobs:
++  test:
++    runs-on: ubuntu-latest
++
++    services:
++      postgres:
++        image: postgres:16-alpine
++        env:
++          POSTGRES_DB: farmora_test
++          POSTGRES_USER: farmora_user
++          POSTGRES_PASSWORD: farmora_pass
++        ports:
++          - 5432:5432
++        options: >-
++          --health-cmd "pg_isready -U farmora_user -d farmora_test"
++          --health-interval 5s
++          --health-timeout 5s
++          --health-retries 10
++
++      redis:
++        image: redis:7-alpine
++        ports:
++          - 6379:6379
++        options: >-
++          --health-cmd "redis-cli ping"
++          --health-interval 5s
++          --health-timeout 5s
++          --health-retries 10
++
++    steps:
++      - uses: actions/checkout@v4
++
++      - name: Set up Python
++        uses: actions/setup-python@v5
++        with:
++          python-version: "3.12"
++          cache: "pip"
++          cache-dependency-path: backend/requirements.txt
++
++      - name: Install dependencies
++        working-directory: backend
++        run: pip install -r requirements.txt
++
++      - name: Run migrations
++        working-directory: backend
++        env:
++          SECRET_KEY: ci-test-secret-key-not-for-production
++          DEBUG: "True"
++          DB_NAME: farmora_test
++          DB_USER: farmora_user
++          DB_PASSWORD: farmora_pass
++          DB_HOST: localhost
++          DB_PORT: "5432"
++          REDIS_URL: redis://localhost:6379
++        run: python manage.py migrate
++
++      - name: Run test suite
++        working-directory: backend
++        env:
++          SECRET_KEY: ci-test-secret-key-not-for-production
++          DEBUG: "True"
++          DB_NAME: farmora_test
++          DB_USER: farmora_user
++          DB_PASSWORD: farmora_pass
++          DB_HOST: localhost
++          DB_PORT: "5432"
++          REDIS_URL: redis://localhost:6379
++        run: python manage.py test users listings bidding messaging reviews notifications --verbosity=2
+diff --git a/backend/bidding/tests.py b/backend/bidding/tests.py
+index 7ce503c..90363b5 100644
+--- a/backend/bidding/tests.py
++++ b/backend/bidding/tests.py
+@@ -1,3 +1,121 @@
++from datetime import timedelta
++
++from django.core.cache import cache
+ from django.test import TestCase
++from rest_framework.test import APIClient
++
++from listings.models import Listing
++from users.models import User
++from .models import Bid
++
++
++class BidValidationTests(TestCase):
++    def setUp(self):
++        cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
++        self.client = APIClient()
++        self.seller = User.objects.create_user(username="bseller", password="p12345678", role=User.Role.SELLER, cnic_number="1")
++        self.buyer1 = User.objects.create_user(username="bbuyer1", password="p12345678", role=User.Role.BUYER)
++        self.buyer2 = User.objects.create_user(username="bbuyer2", password="p12345678", role=User.Role.BUYER)
++        self.listing = Listing.objects.create(
++            seller=self.seller, title="Auction Cow", animal_type="COW", age_months=1, weight_kg=1,
++            purpose="MEAT", listing_mode="AUCTION", starting_price=10000, location="L",
++            status=Listing.Status.ACTIVE, auction_deadline="2030-01-01T00:00:00Z",
++        )
++
++    def _auth_as(self, username):
++        r = self.client.post("/api/auth/login/", {"username": username, "password": "p12345678"}, format="json")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
++
++    def test_bid_below_starting_price_rejected(self):
++        self._auth_as("bbuyer1")
++        r = self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "5000"}, format="json")
++        self.assertEqual(r.status_code, 400)
++
++    def test_bid_at_or_above_starting_price_accepted(self):
++        self._auth_as("bbuyer1")
++        r = self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "10000"}, format="json")
++        self.assertEqual(r.status_code, 201)
++
++    def test_bid_must_exceed_current_highest_not_just_equal(self):
++        self._auth_as("bbuyer1")
++        self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "15000"}, format="json")
++        self._auth_as("bbuyer2")
++        r = self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "15000"}, format="json")
++        self.assertEqual(r.status_code, 400)
++
++    def test_higher_bid_accepted_after_existing_bid(self):
++        self._auth_as("bbuyer1")
++        self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "15000"}, format="json")
++        self._auth_as("bbuyer2")
++        r = self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "15001"}, format="json")
++        self.assertEqual(r.status_code, 201)
++
++    def test_seller_cannot_bid_on_own_listing(self):
++        self._auth_as("bseller")
++        r = self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "20000"}, format="json")
++        self.assertEqual(r.status_code, 400)
++
++    def test_cannot_bid_on_fixed_price_listing(self):
++        fixed = Listing.objects.create(
++            seller=self.seller, title="Fixed Cow", animal_type="COW", age_months=1, weight_kg=1,
++            purpose="MEAT", listing_mode="FIXED", starting_price=5000, location="L", status=Listing.Status.ACTIVE,
++        )
++        self._auth_as("bbuyer1")
++        r = self.client.post(f"/api/listings/{fixed.id}/bids/", {"amount": "6000"}, format="json")
++        self.assertEqual(r.status_code, 400)
++
++    def test_unauthenticated_cannot_place_bid(self):
++        r = self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "20000"}, format="json")
++        self.assertEqual(r.status_code, 401)
++
++    def test_outbid_notification_created_for_previous_highest_bidder(self):
++        self._auth_as("bbuyer1")
++        self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "15000"}, format="json")
++        self._auth_as("bbuyer2")
++        self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "16000"}, format="json")
++
++        from notifications.models import Notification
++        notif = Notification.objects.filter(user=self.buyer1, notification_type="OUTBID").first()
++        self.assertIsNotNone(notif)
++
++
++class AntiSnipingTests(TestCase):
++    """Bring a Trailer's well-established rule: a bid in the final 2
++    minutes extends the deadline by 2 more minutes, so nobody can win by
++    bidding with no time left for anyone else to respond."""
++
++    def setUp(self):
++        cache.clear()
++        self.seller = User.objects.create_user(username="asseller", password="p12345678", role=User.Role.SELLER, cnic_number="1")
++        self.buyer = User.objects.create_user(username="asbuyer", password="p12345678", role=User.Role.BUYER)
++        self.client = APIClient()
++        r = self.client.post("/api/auth/login/", {"username": "asbuyer", "password": "p12345678"}, format="json")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
++
++    def test_bid_within_final_window_extends_deadline(self):
++        from django.utils import timezone
++        soon = timezone.now() + timedelta(seconds=90)  # inside the 2-minute window
++        listing = Listing.objects.create(
++            seller=self.seller, title="Sniping Test", animal_type="COW", age_months=1, weight_kg=1,
++            purpose="MEAT", listing_mode="AUCTION", starting_price=1000, location="L",
++            status=Listing.Status.ACTIVE, auction_deadline=soon,
++        )
++        r = self.client.post(f"/api/listings/{listing.id}/bids/", {"amount": "2000"}, format="json")
++        self.assertEqual(r.status_code, 201)
++
++        listing.refresh_from_db()
++        remaining = listing.auction_deadline - timezone.now()
++        # Should now be extended to roughly 2 minutes out, not the original ~90s
++        self.assertGreater(remaining, timedelta(minutes=1, seconds=50))
+ 
+-# Create your tests here.
++    def test_bid_well_before_deadline_does_not_extend(self):
++        from django.utils import timezone
++        far_off = timezone.now() + timedelta(days=3)
++        listing = Listing.objects.create(
++            seller=self.seller, title="No Sniping Concern", animal_type="COW", age_months=1, weight_kg=1,
++            purpose="MEAT", listing_mode="AUCTION", starting_price=1000, location="L",
++            status=Listing.Status.ACTIVE, auction_deadline=far_off,
++        )
++        self.client.post(f"/api/listings/{listing.id}/bids/", {"amount": "2000"}, format="json")
++        listing.refresh_from_db()
++        self.assertEqual(listing.auction_deadline, far_off)
+diff --git a/backend/bidding/views.py b/backend/bidding/views.py
+index 5bbd33f..c9a8cb3 100644
+--- a/backend/bidding/views.py
++++ b/backend/bidding/views.py
+@@ -1,6 +1,9 @@
++from datetime import timedelta
++
+ from asgiref.sync import async_to_sync
+ from channels.layers import get_channel_layer
+ from django.shortcuts import get_object_or_404
++from django.utils import timezone
+ from rest_framework import generics, permissions
+ from rest_framework.response import Response
+ from rest_framework.throttling import ScopedRateThrottle
+@@ -11,8 +14,18 @@ from notifications.services import notify
+ from .models import Bid
+ from .serializers import BidSerializer, BidCreateSerializer, MyBidSerializer
+ 
++# Anti-sniping, matching Bring a Trailer's well-established rule exactly:
++# a bid placed within the last 2 minutes extends the deadline by 2 more
++# minutes (from now, not from the old deadline), so nobody can win by
++# bidding with no time left for anyone else to respond. Without this, a
++# timed auction structurally rewards whoever has the fastest last-second
++# script, not whoever values the animal most — a well-known problem this
++# exact fix has solved on every major timed-auction platform.
++ANTI_SNIPING_WINDOW = timedelta(minutes=2)
++ANTI_SNIPING_EXTENSION = timedelta(minutes=2)
++
+ 
+-def broadcast_bid_update(listing_id, bid):
++def broadcast_bid_update(listing_id, bid, auction_deadline, extended):
+     """Push the new highest bid to everyone watching this auction's detail page."""
+     channel_layer = get_channel_layer()
+     if channel_layer is None:
+@@ -27,6 +40,8 @@ def broadcast_bid_update(listing_id, bid):
+                 "amount": str(bid.amount),
+                 "bidder_username": bid.bidder.username,
+                 "created_at": bid.created_at.isoformat(),
++                "auction_deadline": auction_deadline.isoformat(),
++                "extended": extended,
+             },
+         },
+     )
+@@ -114,6 +129,12 @@ class BidListCreateView(generics.ListCreateAPIView):
+                 related_listing_id=listing.id,
+             )
+ 
+-        broadcast_bid_update(listing.id, bid)
++        extended = False
++        if listing.auction_deadline and listing.auction_deadline - timezone.now() < ANTI_SNIPING_WINDOW:
++            listing.auction_deadline = timezone.now() + ANTI_SNIPING_EXTENSION
++            listing.save(update_fields=["auction_deadline"])
++            extended = True
++
++        broadcast_bid_update(listing.id, bid, listing.auction_deadline, extended)
+ 
+         return Response(BidSerializer(bid).data, status=201)
+diff --git a/backend/listings/tests.py b/backend/listings/tests.py
+index 7ce503c..e4cdd07 100644
+--- a/backend/listings/tests.py
++++ b/backend/listings/tests.py
+@@ -1,3 +1,159 @@
++import io
++
++from django.core.files.uploadedfile import SimpleUploadedFile
++from django.core.cache import cache
+ from django.test import TestCase
++from PIL import Image
++from rest_framework.test import APIClient
++
++from users.models import User
++from .models import Listing
++
++
++def make_image(name="t.jpg"):
++    buf = io.BytesIO()
++    Image.new("RGB", (10, 10), "green").save(buf, format="JPEG")
++    buf.seek(0)
++    return SimpleUploadedFile(name, buf.read(), content_type="image/jpeg")
++
++
++class ListingCreationTests(TestCase):
++    def setUp(self):
++        cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
++        self.client = APIClient()
++        self.seller = User.objects.create_user(
++            username="lseller", password="p12345678", role=User.Role.SELLER, cnic_number="1"
++        )
++        r = self.client.post("/api/auth/login/", {"username": "lseller", "password": "p12345678"}, format="json")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
++
++    def _payload(self, **overrides):
++        payload = {
++            "title": "Test Cow", "animal_type": "COW", "age_months": 20, "weight_kg": "250.00",
++            "purpose": "DAIRY", "listing_mode": "FIXED", "starting_price": "50000.00",
++            "location": "Lahore", "uploaded_images": [make_image()],
++        }
++        payload.update(overrides)
++        return payload
++
++    def test_create_listing_returns_id_in_response(self):
++        r = self.client.post("/api/listings/", self._payload(), format="multipart")
++        self.assertEqual(r.status_code, 201)
++        self.assertIn("id", r.json())
++
++    def test_unverified_seller_listing_is_pending_review(self):
++        r = self.client.post("/api/listings/", self._payload(), format="multipart")
++        self.assertEqual(r.json()["status"], "PENDING_REVIEW")
++
++    def test_cnic_verified_seller_auto_approved(self):
++        self.seller.cnic_verified = True
++        self.seller.save()
++        r = self.client.post("/api/listings/", self._payload(title="Verified Cow"), format="multipart")
++        self.assertEqual(r.json()["status"], "ACTIVE")
++
++    def test_auction_requires_deadline(self):
++        r = self.client.post("/api/listings/", self._payload(listing_mode="AUCTION", auction_deadline=""), format="multipart")
++        self.assertEqual(r.status_code, 400)
++
++    def test_invalid_video_format_rejected_and_no_orphan_listing_created(self):
++        bad_video = SimpleUploadedFile("clip.exe", b"not-a-video", content_type="application/octet-stream")
++        r = self.client.post("/api/listings/", self._payload(title="Bad Video Listing", uploaded_video=bad_video), format="multipart")
++        self.assertEqual(r.status_code, 400)
++        self.assertFalse(Listing.objects.filter(title="Bad Video Listing").exists())
++
++
++class ListingModificationRuleTests(TestCase):
++    """The can_be_modified rule: editable/closeable only before a bid
++    exists, per spec 6.1's exact wording."""
++
++    def setUp(self):
++        cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
++        self.client = APIClient()
++        self.seller = User.objects.create_user(username="mseller", password="p12345678", role=User.Role.SELLER, cnic_number="1", cnic_verified=True)
++        self.buyer = User.objects.create_user(username="mbuyer", password="p12345678", role=User.Role.BUYER)
++        self.listing = Listing.objects.create(
++            seller=self.seller, title="Auction Cow", animal_type="COW", age_months=1, weight_kg=1,
++            purpose="MEAT", listing_mode="AUCTION", starting_price=1000, location="L",
++            status=Listing.Status.ACTIVE, auction_deadline="2030-01-01T00:00:00Z",
++        )
++
++    def _auth_as(self, username):
++        r = self.client.post("/api/auth/login/", {"username": username, "password": "p12345678"}, format="json")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
++
++    def test_owner_can_edit_before_any_bid(self):
++        self._auth_as("mseller")
++        r = self.client.patch(f"/api/listings/{self.listing.id}/", {"title": "Edited"}, format="json")
++        self.assertEqual(r.status_code, 200)
++        self.assertEqual(r.json()["title"], "Edited")
++
++    def test_edit_requeues_active_listing_for_review(self):
++        self._auth_as("mseller")
++        r = self.client.patch(f"/api/listings/{self.listing.id}/", {"title": "Edited"}, format="json")
++        self.assertEqual(r.json()["status"], "PENDING_REVIEW")
++
++    def test_owner_can_close_before_any_bid(self):
++        self._auth_as("mseller")
++        r = self.client.post(f"/api/listings/{self.listing.id}/close/")
++        self.assertEqual(r.status_code, 200)
++        self.assertEqual(r.json()["status"], "CLOSED")
++
++    def test_edit_blocked_once_a_bid_exists(self):
++        self._auth_as("mbuyer")
++        self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "2000"}, format="json")
++        self._auth_as("mseller")
++        r = self.client.patch(f"/api/listings/{self.listing.id}/", {"title": "Should Fail"}, format="json")
++        self.assertEqual(r.status_code, 400)
++
++    def test_close_blocked_once_a_bid_exists(self):
++        self._auth_as("mbuyer")
++        self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "2000"}, format="json")
++        self._auth_as("mseller")
++        r = self.client.post(f"/api/listings/{self.listing.id}/close/")
++        self.assertEqual(r.status_code, 400)
++
++    def test_different_seller_cannot_close_someone_elses_listing(self):
++        other = User.objects.create_user(username="other_seller", password="p12345678", role=User.Role.SELLER, cnic_number="2")
++        self._auth_as("other_seller")
++        r = self.client.post(f"/api/listings/{self.listing.id}/close/")
++        self.assertEqual(r.status_code, 404)
++
++
++class ListingVisibilityTests(TestCase):
++    """Non-active listings must not leak to the public or to unrelated users."""
++
++    def setUp(self):
++        cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
++        self.client = APIClient()
++        self.seller = User.objects.create_user(username="vseller", password="p12345678", role=User.Role.SELLER, cnic_number="1")
++        self.other_buyer = User.objects.create_user(username="obuyer", password="p12345678", role=User.Role.BUYER)
++        self.pending = Listing.objects.create(
++            seller=self.seller, title="Unapproved", animal_type="COW", age_months=1, weight_kg=1,
++            purpose="MEAT", listing_mode="FIXED", starting_price=1000, location="L",
++            status=Listing.Status.PENDING_REVIEW,
++        )
++
++    def test_anonymous_cannot_see_pending_listing(self):
++        r = self.client.get(f"/api/listings/{self.pending.id}/")
++        self.assertEqual(r.status_code, 404)
++
++    def test_unrelated_authenticated_user_cannot_see_pending_listing(self):
++        r = self.client.post("/api/auth/login/", {"username": "obuyer", "password": "p12345678"}, format="json")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
++        r = self.client.get(f"/api/listings/{self.pending.id}/")
++        self.assertEqual(r.status_code, 404)
++
++    def test_owner_can_see_own_pending_listing(self):
++        r = self.client.post("/api/auth/login/", {"username": "vseller", "password": "p12345678"}, format="json")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
++        r = self.client.get(f"/api/listings/{self.pending.id}/")
++        self.assertEqual(r.status_code, 200)
+ 
+-# Create your tests here.
++    def test_anonymous_can_view_bid_history_of_active_listing(self):
++        active = Listing.objects.create(
++            seller=self.seller, title="Active Auction", animal_type="COW", age_months=1, weight_kg=1,
++            purpose="MEAT", listing_mode="AUCTION", starting_price=1000, location="L",
++            status=Listing.Status.ACTIVE, auction_deadline="2030-01-01T00:00:00Z",
++        )
++        r = self.client.get(f"/api/listings/{active.id}/bids/")
++        self.assertEqual(r.status_code, 200)
+diff --git a/backend/messaging/tests.py b/backend/messaging/tests.py
+new file mode 100644
+index 0000000..24dfe55
+--- /dev/null
++++ b/backend/messaging/tests.py
+@@ -0,0 +1,79 @@
++from django.core.cache import cache
++from django.test import TestCase
++from rest_framework.test import APIClient
++
++from listings.models import Listing
++from users.models import User
++from .models import Conversation, Message
++
++
++class MessagingTests(TestCase):
++    def setUp(self):
++        cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
++        self.client = APIClient()
++        self.seller = User.objects.create_user(username="mseller", password="p12345678", role=User.Role.SELLER, cnic_number="1")
++        self.buyer = User.objects.create_user(username="mbuyer", password="p12345678", role=User.Role.BUYER)
++        self.stranger = User.objects.create_user(username="mstranger", password="p12345678", role=User.Role.BUYER)
++        self.listing = Listing.objects.create(
++            seller=self.seller, title="Chat Cow", animal_type="COW", age_months=1, weight_kg=1,
++            purpose="MEAT", listing_mode="FIXED", starting_price=1000, location="L", status=Listing.Status.ACTIVE,
++        )
++
++    def _auth_as(self, username):
++        r = self.client.post("/api/auth/login/", {"username": username, "password": "p12345678"}, format="json")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
++
++    def test_buyer_starts_conversation(self):
++        self._auth_as("mbuyer")
++        r = self.client.post("/api/messaging/conversations/", {"listing": str(self.listing.id)}, format="json")
++        self.assertEqual(r.status_code, 201)
++
++    def test_starting_conversation_twice_returns_same_one(self):
++        self._auth_as("mbuyer")
++        r1 = self.client.post("/api/messaging/conversations/", {"listing": str(self.listing.id)}, format="json")
++        r2 = self.client.post("/api/messaging/conversations/", {"listing": str(self.listing.id)}, format="json")
++        self.assertEqual(r1.json()["id"], r2.json()["id"])
++        self.assertEqual(Conversation.objects.count(), 1)
++
++    def test_seller_cannot_message_own_listing(self):
++        self._auth_as("mseller")
++        r = self.client.post("/api/messaging/conversations/", {"listing": str(self.listing.id)}, format="json")
++        self.assertEqual(r.status_code, 400)
++
++    def test_stranger_cannot_read_conversation_they_are_not_part_of(self):
++        self._auth_as("mbuyer")
++        conv = self.client.post("/api/messaging/conversations/", {"listing": str(self.listing.id)}, format="json").json()
++
++        self._auth_as("mstranger")
++        r = self.client.get(f"/api/messaging/conversations/{conv['id']}/messages/")
++        self.assertEqual(r.status_code, 404)
++
++    def test_empty_message_rejected(self):
++        self._auth_as("mbuyer")
++        conv = self.client.post("/api/messaging/conversations/", {"listing": str(self.listing.id)}, format="json").json()
++        r = self.client.post(f"/api/messaging/conversations/{conv['id']}/messages/", {"body": "   "}, format="json")
++        self.assertEqual(r.status_code, 400)
++
++    def test_opening_thread_marks_messages_read(self):
++        self._auth_as("mbuyer")
++        conv = self.client.post("/api/messaging/conversations/", {"listing": str(self.listing.id)}, format="json").json()
++        self.client.post(f"/api/messaging/conversations/{conv['id']}/messages/", {"body": "hi"}, format="json")
++
++        self._auth_as("mseller")
++        self.client.get(f"/api/messaging/conversations/{conv['id']}/messages/")  # opens the thread
++        unread = self.client.get("/api/messaging/unread-count/").json()["unread_count"]
++        self.assertEqual(unread, 0)
++
++    def test_message_thread_not_paginated_even_when_long(self):
++        """Regression test: pagination silently hid messages beyond page 1
++        (oldest-first ordering + 20/page default meant new messages could
++        vanish from a long thread). Confirms the full thread returns."""
++        self._auth_as("mbuyer")
++        conv_data = self.client.post("/api/messaging/conversations/", {"listing": str(self.listing.id)}, format="json").json()
++        conversation = Conversation.objects.get(id=conv_data["id"])
++        for i in range(30):
++            Message.objects.create(conversation=conversation, sender=self.buyer, body=f"message {i}")
++
++        r = self.client.get(f"/api/messaging/conversations/{conversation.id}/messages/")
++        messages = r.json() if isinstance(r.json(), list) else r.json().get("results", [])
++        self.assertEqual(len(messages), 30)
+diff --git a/backend/notifications/tests.py b/backend/notifications/tests.py
+index 7ce503c..317f3da 100644
+--- a/backend/notifications/tests.py
++++ b/backend/notifications/tests.py
+@@ -1,3 +1,33 @@
++from django.core.cache import cache
+ from django.test import TestCase
++from rest_framework.test import APIClient
+ 
+-# Create your tests here.
++from users.models import User
++from .models import Notification
++
++
++class NotificationTests(TestCase):
++    def setUp(self):
++        cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
++        self.client = APIClient()
++        self.user = User.objects.create_user(username="nuser", password="p12345678", role=User.Role.BUYER)
++        r = self.client.post("/api/auth/login/", {"username": "nuser", "password": "p12345678"}, format="json")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
++
++    def test_mark_all_read(self):
++        for i in range(5):
++            Notification.objects.create(user=self.user, notification_type="NEW_MESSAGE", message=f"msg {i}")
++        self.assertEqual(Notification.objects.filter(user=self.user, is_read=False).count(), 5)
++
++        r = self.client.post("/api/notifications/mark-all-read/")
++        self.assertEqual(r.status_code, 200)
++        self.assertEqual(r.json()["marked_read"], 5)
++        self.assertEqual(Notification.objects.filter(user=self.user, is_read=False).count(), 0)
++
++    def test_cannot_see_other_users_notifications(self):
++        other = User.objects.create_user(username="nother", password="p12345678", role=User.Role.BUYER)
++        Notification.objects.create(user=other, notification_type="NEW_MESSAGE", message="not yours")
++
++        r = self.client.get("/api/notifications/")
++        data = r.json().get("results", r.json())
++        self.assertEqual(len(data), 0)
+diff --git a/backend/reviews/tests.py b/backend/reviews/tests.py
+new file mode 100644
+index 0000000..05e1ed7
+--- /dev/null
++++ b/backend/reviews/tests.py
+@@ -0,0 +1,73 @@
++from django.core.cache import cache
++from django.test import TestCase
++from rest_framework.test import APIClient
++
++from listings.models import Listing
++from users.models import User
++from .models import Review
++
++
++class ReviewGateTests(TestCase):
++    def setUp(self):
++        cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
++        self.client = APIClient()
++        self.seller = User.objects.create_user(username="rseller", password="p12345678", role=User.Role.SELLER, cnic_number="1")
++        self.winner = User.objects.create_user(username="rwinner", password="p12345678", role=User.Role.BUYER)
++        self.other = User.objects.create_user(username="rother", password="p12345678", role=User.Role.BUYER)
++        self.sold_listing = Listing.objects.create(
++            seller=self.seller, title="Sold Cow", animal_type="COW", age_months=1, weight_kg=1,
++            purpose="MEAT", listing_mode="AUCTION", starting_price=1000, location="L",
++            status=Listing.Status.SOLD, winner=self.winner,
++        )
++        self.active_listing = Listing.objects.create(
++            seller=self.seller, title="Active Cow", animal_type="COW", age_months=1, weight_kg=1,
++            purpose="MEAT", listing_mode="AUCTION", starting_price=1000, location="L",
++            status=Listing.Status.ACTIVE,
++        )
++
++    def _auth_as(self, username):
++        r = self.client.post("/api/auth/login/", {"username": username, "password": "p12345678"}, format="json")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
++
++    def test_winner_can_review_sold_listing(self):
++        self._auth_as("rwinner")
++        r = self.client.post("/api/reviews/", {"listing": str(self.sold_listing.id), "rating": 5}, format="json")
++        self.assertEqual(r.status_code, 201)
++
++    def test_non_winner_cannot_review(self):
++        self._auth_as("rother")
++        r = self.client.post("/api/reviews/", {"listing": str(self.sold_listing.id), "rating": 1}, format="json")
++        self.assertEqual(r.status_code, 400)
++
++    def test_cannot_review_listing_that_has_not_sold(self):
++        self._auth_as("rwinner")
++        r = self.client.post("/api/reviews/", {"listing": str(self.active_listing.id), "rating": 5}, format="json")
++        self.assertEqual(r.status_code, 400)
++
++    def test_cannot_review_same_transaction_twice(self):
++        self._auth_as("rwinner")
++        self.client.post("/api/reviews/", {"listing": str(self.sold_listing.id), "rating": 5}, format="json")
++        r = self.client.post("/api/reviews/", {"listing": str(self.sold_listing.id), "rating": 3}, format="json")
++        self.assertEqual(r.status_code, 400)
++        self.assertEqual(Review.objects.count(), 1)
++
++    def test_seller_rating_recomputed_after_review(self):
++        self._auth_as("rwinner")
++        self.client.post("/api/reviews/", {"listing": str(self.sold_listing.id), "rating": 5}, format="json")
++        self.seller.refresh_from_db()
++        self.assertEqual(float(self.seller.rating_average), 5.0)
++        self.assertEqual(self.seller.rating_count, 1)
++
++    def test_trust_level_progression(self):
++        self.assertEqual(self.seller.trust_level, "New Seller")
++        self.seller.rating_count = 3
++        self.seller.rating_average = 4.0
++        self.assertEqual(self.seller.trust_level, "Trusted Seller")
++        self.seller.rating_count = 10
++        self.seller.rating_average = 4.5
++        self.assertEqual(self.seller.trust_level, "Top Rated Seller")
++
++    def test_rating_out_of_range_rejected(self):
++        self._auth_as("rwinner")
++        r = self.client.post("/api/reviews/", {"listing": str(self.sold_listing.id), "rating": 6}, format="json")
++        self.assertEqual(r.status_code, 400)
+diff --git a/backend/users/tests.py b/backend/users/tests.py
+index 7ce503c..051b3c1 100644
+--- a/backend/users/tests.py
++++ b/backend/users/tests.py
+@@ -1,3 +1,154 @@
++import io
++
++from django.core.files.uploadedfile import SimpleUploadedFile
++from django.core.cache import cache
+ from django.test import TestCase
++from PIL import Image
++from rest_framework.test import APIClient
++
++from .models import User
++
++
++def make_image(name="t.jpg"):
++    buf = io.BytesIO()
++    Image.new("RGB", (10, 10), "green").save(buf, format="JPEG")
++    buf.seek(0)
++    return SimpleUploadedFile(name, buf.read(), content_type="image/jpeg")
++
++
++class RegistrationTests(TestCase):
++    """Covers the IntegrityError bug: two users both leaving phone/CNIC
++    blank must not collide on Postgres's unique constraint (which treats
++    '' as a real, comparable value unlike NULL)."""
++
++    def setUp(self):
++        cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
++        self.client = APIClient()
++
++    def test_two_buyers_with_blank_phone_and_cnic_both_register(self):
++        payload = lambda username, email: {
++            "username": username, "email": email, "password": "SecurePass123",
++            "password_confirm": "SecurePass123", "role": "BUYER",
++            "phone_number": "", "location": "Lahore", "cnic_number": "", "pvmc_license_number": "",
++        }
++        r1 = self.client.post("/api/auth/register/", payload("buyer1", "b1@test.com"), format="json")
++        r2 = self.client.post("/api/auth/register/", payload("buyer2", "b2@test.com"), format="json")
++        self.assertEqual(r1.status_code, 201)
++        self.assertEqual(r2.status_code, 201)
++        self.assertIsNone(User.objects.get(username="buyer1").cnic_number)
++        self.assertIsNone(User.objects.get(username="buyer2").cnic_number)
++
++    def test_seller_registration_requires_cnic_number(self):
++        r = self.client.post("/api/auth/register/", {
++            "username": "seller_no_cnic", "email": "s@test.com", "password": "SecurePass123",
++            "password_confirm": "SecurePass123", "role": "SELLER", "location": "Lahore",
++        }, format="json")
++        self.assertEqual(r.status_code, 400)
++
++    def test_mismatched_passwords_rejected(self):
++        r = self.client.post("/api/auth/register/", {
++            "username": "mismatch", "email": "m@test.com", "password": "SecurePass123",
++            "password_confirm": "DifferentPass456", "role": "BUYER",
++        }, format="json")
++        self.assertEqual(r.status_code, 400)
++
++
++class SuspensionAndBanEnforcementTests(TestCase):
++    """The most security-sensitive behavior in the app: a suspension/ban
++    must take effect immediately on already-issued tokens, not just on
++    the next login."""
++
++    def setUp(self):
++        cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
++        self.client = APIClient()
++        self.target = User.objects.create_user(username="target", password="p12345678", role=User.Role.BUYER)
++        self.admin = User.objects.create_superuser(username="admin1", password="p12345678", email="a@a.com")
++
++    def _login(self, username, password="p12345678"):
++        r = self.client.post("/api/auth/login/", {"username": username, "password": password}, format="json")
++        return r.json().get("access")
++
++    def test_suspension_invalidates_existing_token_immediately(self):
++        token = self._login("target")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
++        self.assertEqual(self.client.get("/api/auth/profile/").status_code, 200)
++
++        admin_token = self._login("admin1")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {admin_token}")
++        r = self.client.post(f"/api/auth/admin/users/{self.target.id}/moderate/", {"action": "suspend"}, format="json")
++        self.assertEqual(r.status_code, 200)
++
++        # Same pre-existing token — not a fresh one — must now be rejected.
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
++        self.assertEqual(self.client.get("/api/auth/profile/").status_code, 401)
++
++    def test_suspended_user_cannot_log_in(self):
++        self.target.is_suspended = True
++        self.target.save()
++        r = self.client.post("/api/auth/login/", {"username": "target", "password": "p12345678"}, format="json")
++        self.assertEqual(r.status_code, 400)
++
++    def test_banned_user_cannot_log_in(self):
++        self.target.is_active = False
++        self.target.save()
++        r = self.client.post("/api/auth/login/", {"username": "target", "password": "p12345678"}, format="json")
++        self.assertEqual(r.status_code, 401)
++
++    def test_non_admin_cannot_moderate_users(self):
++        buyer_token = self._login("target")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {buyer_token}")
++        r = self.client.post(f"/api/auth/admin/users/{self.admin.id}/moderate/", {"action": "suspend"}, format="json")
++        self.assertEqual(r.status_code, 403)
++
++    def test_staff_accounts_excluded_from_moderation_list(self):
++        admin_token = self._login("admin1")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {admin_token}")
++        r = self.client.get("/api/auth/admin/users/", {"search": "admin1"})
++        data = r.json()
++        results = data["results"] if isinstance(data, dict) and "results" in data else data
++        usernames = [u["username"] for u in results]
++        self.assertNotIn("admin1", usernames)
++
++
++class VerificationWorkflowTests(TestCase):
++    def setUp(self):
++        cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
++        self.client = APIClient()
++        self.seller = User.objects.create_user(
++            username="verseller", password="p12345678", role=User.Role.SELLER, cnic_number="1-1-1"
++        )
++        self.admin = User.objects.create_superuser(username="veradmin", password="p12345678", email="a@a.com")
++
++    def _auth_as(self, username, password="p12345678"):
++        r = self.client.post("/api/auth/login/", {"username": username, "password": password}, format="json")
++        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
++
++    def test_upload_document_then_admin_approves(self):
++        self._auth_as("verseller")
++        upload = self.client.patch("/api/auth/profile/", {"cnic_document": make_image()}, format="multipart")
++        self.assertEqual(upload.status_code, 200)
++        self.assertTrue(upload.json()["has_cnic_document"])
++        self.assertFalse(upload.json()["cnic_verified"])
++
++        self._auth_as("veradmin")
++        queue = self.client.get("/api/auth/admin/verification-requests/")
++        usernames = [u["username"] for u in (queue.json().get("results") or queue.json())]
++        self.assertIn("verseller", usernames)
++
++        approve = self.client.post(
++            f"/api/auth/admin/verify/{self.seller.id}/", {"field": "cnic", "action": "approve"}, format="json"
++        )
++        self.assertEqual(approve.status_code, 200)
++        self.assertTrue(approve.json()["cnic_verified"])
++
++    def test_reupload_resets_verification(self):
++        self.seller.cnic_verified = True
++        self.seller.save()
++        self._auth_as("verseller")
++        r = self.client.patch("/api/auth/profile/", {"cnic_document": make_image()}, format="multipart")
++        self.assertFalse(r.json()["cnic_verified"])
+ 
+-# Create your tests here.
++    def test_cnic_number_is_read_only_after_registration(self):
++        self._auth_as("verseller")
++        r = self.client.patch("/api/auth/profile/", {"cnic_number": "99999-9999999-9"}, format="json")
++        self.assertNotEqual(r.json()["cnic_number"], "99999-9999999-9")
+diff --git a/frontend/src/pages/ListingDetail.jsx b/frontend/src/pages/ListingDetail.jsx
+index ffbf820..1ac3f1e 100644
+--- a/frontend/src/pages/ListingDetail.jsx
++++ b/frontend/src/pages/ListingDetail.jsx
+@@ -23,6 +23,7 @@ export default function ListingDetail() {
+   const [loadError, setLoadError] = useState(false);
+   const [closed, setClosed] = useState(null);
+   const [justUpdated, setJustUpdated] = useState(false);
++  const [justExtended, setJustExtended] = useState(false);
+   const [closing, setClosing] = useState(false);
+ 
+   const load = () => {
+@@ -48,6 +49,14 @@ export default function ListingDetail() {
+       ]);
+       setJustUpdated(true);
+       setTimeout(() => setJustUpdated(false), 1200);
++
++      if (msg.auction_deadline) {
++        setListing((prev) => (prev ? { ...prev, auction_deadline: msg.auction_deadline } : prev));
++      }
++      if (msg.extended) {
++        setJustExtended(true);
++        setTimeout(() => setJustExtended(false), 4000);
++      }
+     }
+     if (msg.event === "AUCTION_CLOSED") {
+       setClosed(msg);
+@@ -203,6 +212,11 @@ export default function ListingDetail() {
+                 <p className="font-mono text-xs text-ink/50 mt-1">
+                   Closes {new Date(listing.auction_deadline).toLocaleString()}
+                 </p>
++                {justExtended && (
++                  <p className="text-xs text-gold-dark mt-1">
++                    ⏱ A late bid extended the deadline by 2 minutes — everyone gets a fair chance to respond.
++                  </p>
++                )}
+ 
+                 {!isOwner && !closed && listing.status === "ACTIVE" && (
+                   <form onSubmit={placeBid} className="mt-4 flex flex-col sm:flex-row gap-2">

@@ -2,6 +2,8 @@ import uuid
 from django.conf import settings
 from django.db import models
 
+from .validators import validate_video_file
+
 
 class Listing(models.Model):
     class AnimalType(models.TextChoices):
@@ -39,6 +41,9 @@ class Listing(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     seller = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="listings")
+    winner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="won_auctions"
+    )
 
     title = models.CharField(max_length=255)
     description = models.TextField(blank=True)
@@ -74,6 +79,37 @@ class Listing(models.Model):
 
     def __str__(self):
         return f"{self.title} ({self.get_animal_type_display()}) - {self.seller.username}"
+
+    @property
+    def is_expired(self):
+        if self.listing_mode != self.ListingMode.AUCTION or not self.auction_deadline:
+            return False
+        from django.utils import timezone
+        return timezone.now() >= self.auction_deadline
+
+    @property
+    def has_bids(self):
+        return self.bids.exists()
+
+    @property
+    def can_be_modified(self):
+        """
+        Per spec (6.1): sellers may modify or close a listing "at any time
+        before a bid is placed". Once a bid exists, or the listing is
+        already sold/closed, it's locked — editing or closing it out from
+        under an active auction would be a real trust/fraud problem, not
+        just a UX inconvenience.
+        """
+        if self.status in (self.Status.SOLD, self.Status.CLOSED, self.Status.REJECTED):
+            return False
+        return not self.has_bids
+
+
+class ListingVideo(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    listing = models.OneToOneField(Listing, on_delete=models.CASCADE, related_name="video")
+    file = models.FileField(upload_to="listings/videos/", validators=[validate_video_file])
+    uploaded_at = models.DateTimeField(auto_now_add=True)
 
 
 class ListingImage(models.Model):

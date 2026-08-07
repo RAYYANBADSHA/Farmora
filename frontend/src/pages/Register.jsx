@@ -1,10 +1,15 @@
 import { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { parseApiError } from "../utils/parseApiError";
+import Header from "../components/layout/Header";
+import Panel from "../components/ui/Panel";
+import FormField from "../components/ui/FormField";
+import Button from "../components/ui/Button";
+import Alert from "../components/ui/Alert";
 
 const ROLES = [
-  { value: "BUYER", label: "Buyer" },
-  { value: "SELLER", label: "Seller / Farmer" },
+  { value: "TRADER", label: "Trader (Buy & Sell)" },
   { value: "VET", label: "Veterinarian" },
 ];
 
@@ -13,8 +18,8 @@ export default function Register() {
   const navigate = useNavigate();
   const [form, setForm] = useState({
     username: "", email: "", password: "", password_confirm: "",
-    role: "BUYER", phone_number: "", location: "",
-    cnic_number: "", pvmc_license_number: "",
+    role: "TRADER", phone_number: "", location: "",
+    pvmc_license_number: "",
   });
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
@@ -24,74 +29,98 @@ export default function Register() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError(null);
+
+    if (form.password !== form.password_confirm) {
+      setError("Passwords don't match — check both fields.");
+      return;
+    }
+
     setSubmitting(true);
     try {
       await register(form);
       navigate("/");
     } catch (err) {
-      const data = err.response?.data;
-      setError(data ? Object.values(data).flat().join(" ") : "Registration failed.");
+      setError(parseApiError(err, "Registration didn't go through. Check your details and try again."));
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-farmora-cream px-4">
-      <form onSubmit={handleSubmit} className="w-full max-w-md bg-white rounded-2xl shadow-md p-8 space-y-4">
-        <h1 className="text-2xl font-semibold text-farmora-green">Create your Farmora account</h1>
+    <div className="min-h-screen bg-paper">
+      <Header />
+      <div className="flex items-center justify-center px-4 py-16">
+        <form onSubmit={handleSubmit} className="w-full max-w-md">
+          <Panel className="space-y-4">
+            <h1 className="font-display text-2xl text-ink">Create your account</h1>
+            {error && <Alert variant="error">{error}</Alert>}
 
-        {error && <p className="text-red-600 text-sm">{error}</p>}
+            <div>
+              <label className="block text-xs font-mono uppercase tracking-wide text-ink/60 mb-1">I am a</label>
+              <div className="grid grid-cols-2 gap-2">
+                {ROLES.map((r) => (
+                  <button
+                    type="button"
+                    key={r.value}
+                    onClick={() => setForm({ ...form, role: r.value })}
+                    className={`py-2 text-sm border transition ${
+                      form.role === r.value ? "bg-ink text-paper border-ink" : "border-line text-ink/60 hover:border-ink/40"
+                    }`}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+              {form.role === "TRADER" && (
+                <p className="text-xs text-ink/40 mt-1.5">
+                  You can browse, list, and bid right away. Add your CNIC from your profile any time to earn the Verified badge.
+                </p>
+              )}
+            </div>
 
-        <div className="grid grid-cols-3 gap-2">
-          {ROLES.map((r) => (
-            <button
-              type="button"
-              key={r.value}
-              onClick={() => setForm({ ...form, role: r.value })}
-              className={`py-2 rounded-lg text-sm border transition ${
-                form.role === r.value
-                  ? "bg-farmora-green text-white border-farmora-green"
-                  : "border-gray-300 text-gray-600"
-              }`}
-            >
-              {r.label}
-            </button>
-          ))}
-        </div>
+            <FormField label="Username" name="username" value={form.username} onChange={handleChange} required autoComplete="username" />
+            <FormField label="Email" name="email" type="email" value={form.email} onChange={handleChange} required autoComplete="email" />
+            <FormField
+              label="Phone Number"
+              name="phone_number"
+              value={form.phone_number}
+              onChange={handleChange}
+              hint="Format: 03XXXXXXXXX"
+            />
+            <FormField label="City / Location" name="location" value={form.location} onChange={handleChange} />
 
-        <input name="username" placeholder="Username" value={form.username} onChange={handleChange} required
-          className="w-full border rounded-lg px-3 py-2" />
-        <input name="email" type="email" placeholder="Email" value={form.email} onChange={handleChange} required
-          className="w-full border rounded-lg px-3 py-2" />
-        <input name="phone_number" placeholder="Phone Number (03XXXXXXXXX)" value={form.phone_number} onChange={handleChange}
-          className="w-full border rounded-lg px-3 py-2" />
-        <input name="location" placeholder="City / Location" value={form.location} onChange={handleChange}
-          className="w-full border rounded-lg px-3 py-2" />
+            {form.role === "VET" && (
+              <FormField
+                label="PVMC License Number"
+                name="pvmc_license_number"
+                value={form.pvmc_license_number}
+                onChange={handleChange}
+                required
+              />
+            )}
 
-        {form.role === "SELLER" && (
-          <input name="cnic_number" placeholder="CNIC Number (XXXXX-XXXXXXX-X)" value={form.cnic_number} onChange={handleChange} required
-            className="w-full border rounded-lg px-3 py-2" />
-        )}
-        {form.role === "VET" && (
-          <input name="pvmc_license_number" placeholder="PVMC License Number" value={form.pvmc_license_number} onChange={handleChange} required
-            className="w-full border rounded-lg px-3 py-2" />
-        )}
+            <FormField label="Password" name="password" type="password" value={form.password} onChange={handleChange} required autoComplete="new-password" />
+            <FormField
+              label="Confirm Password"
+              name="password_confirm"
+              type="password"
+              value={form.password_confirm}
+              onChange={handleChange}
+              required
+              autoComplete="new-password"
+              error={form.password_confirm && form.password !== form.password_confirm ? "Passwords don't match" : null}
+            />
 
-        <input name="password" type="password" placeholder="Password" value={form.password} onChange={handleChange} required
-          className="w-full border rounded-lg px-3 py-2" />
-        <input name="password_confirm" type="password" placeholder="Confirm Password" value={form.password_confirm} onChange={handleChange} required
-          className="w-full border rounded-lg px-3 py-2" />
+            <Button type="submit" isLoading={submitting} className="w-full">
+              Sign Up
+            </Button>
 
-        <button type="submit" disabled={submitting}
-          className="w-full bg-farmora-green text-white py-2 rounded-lg font-medium disabled:opacity-50">
-          {submitting ? "Creating account..." : "Sign Up"}
-        </button>
-
-        <p className="text-sm text-gray-500 text-center">
-          Already have an account? <Link to="/login" className="text-farmora-green font-medium">Log in</Link>
-        </p>
-      </form>
+            <p className="text-sm text-ink/50 text-center">
+              Already have an account? <Link to="/login" className="text-forest font-medium">Log in</Link>
+            </p>
+          </Panel>
+        </form>
+      </div>
     </div>
   );
 }

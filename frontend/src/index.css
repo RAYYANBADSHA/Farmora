@@ -1,12 +1,51 @@
 @import "tailwindcss";
 
 @theme {
-  --color-farmora-green: #2f6b3a;
-  --color-farmora-gold: #d4a017;
-  --color-farmora-cream: #faf7f0;
+  /* Palette */
+  --color-ink: #1F3A3D;
+  --color-paper: #F1EDE1;
+  --color-paper-raised: #FAF8F2;
+  --color-gold: #C98A2B;
+  --color-gold-dark: #A56F1F;
+  --color-clay: #A63D30;
+  --color-forest: #2F4A34;
+  --color-forest-light: #E4EAE2;
+  --color-clay-light: #F3E2DF;
+  --color-line: #DAD3C0;
+
+  /* Type */
+  --font-display: "Source Serif 4", Georgia, serif;
+  --font-body: "IBM Plex Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  /* Shadows — reserved for true elevation only (dropdowns, modals, toasts).
+     Everything in-flow uses borders, not shadows. See design system §7. */
+  --shadow-float: 0 4px 16px -4px rgb(31 58 61 / 0.12);
+  --shadow-modal: 0 8px 32px -8px rgb(31 58 61 / 0.24);
+  --shadow-toast: 0 4px 16px -4px rgb(31 58 61 / 0.12);
 }
 
 body {
   margin: 0;
-  font-family: system-ui, "Segoe UI", Roboto, sans-serif;
+  background-color: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes pulse-once {
+  0% { background-color: var(--color-forest-light); }
+  100% { background-color: transparent; }
+}
+
+.pulse-once {
+  animation: pulse-once 1.2s ease-out;
 }

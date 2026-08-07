@@ -40,6 +40,21 @@ services:
       redis:
         condition: service_started
 
+  auction-scheduler:
+    build: ./backend
+    restart: unless-stopped
+    command: >
+      sh -c "while true; do python manage.py close_expired_auctions; sleep 30; done"
+    volumes:
+      - ./backend:/app
+    env_file:
+      - ./backend/.env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
   frontend:
     build: ./frontend
     restart: unless-stopped
