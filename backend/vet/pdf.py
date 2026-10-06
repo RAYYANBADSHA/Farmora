@@ -36,8 +36,8 @@ def render_prescription_pdf(prescription) -> ContentFile:
 
     meta_table = Table(
         [
-            ["Patient", patient.get_full_name() or patient.username, "Date", prescription.created_at.strftime("%d %b %Y")],
-            ["Veterinarian", f"Dr. {vet.get_full_name() or vet.username}", "PVMC License", vet.pvmc_license_number or "—"],
+            ["Patient", patient.public_name, "Date", prescription.created_at.strftime("%d %b %Y")],
+            ["Veterinarian", f"Dr. {vet.public_name}", "PVMC License", vet.pvmc_license_number or "—"],
             ["Animal Type", appointment.get_animal_type_display() if appointment.animal_type else "—", "Consultation ID", str(appointment.id)[:8]],
         ],
         colWidths=[35 * mm, 60 * mm, 35 * mm, 45 * mm],

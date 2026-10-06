@@ -6,8 +6,33 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,500;8..60,600;8..60,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <title>Farmora — Livestock Health & Trading Platform</title>
+    <link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,500;8..60,600;8..60,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Nastaliq+Urdu:wght@400;600&display=swap" rel="stylesheet">
+    <title>Farmora — Livestock Marketplace for Pakistan</title>
+    <meta name="description" content="Buy and sell cows, buffaloes, goats, sheep and camels across Pakistan — verified sellers, live auctions and online vet consultations." />
+    <meta name="theme-color" content="#1F3A3D" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+    <meta property="og:site_name" content="Farmora" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Farmora — Livestock Marketplace for Pakistan" />
+    <meta property="og:description" content="Buy and sell cows, buffaloes, goats, sheep and camels across Pakistan — verified sellers, live auctions and online vet consultations." />
+    <meta property="og:image" content="/icons/icon-512.png" />
+    <meta name="twitter:card" content="summary" />
+    <script>
+      // Set the theme class before React mounts and before first paint, so
+      // there's no flash of the wrong theme on load. Kept in sync with the
+      // storage key used by ThemeContext.jsx.
+      (function () {
+        var stored = localStorage.getItem("farmora_theme");
+        var theme = stored || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        if (theme === "dark") document.documentElement.classList.add("dark");
+        // Same for language direction, so Urdu doesn't flash left-to-right.
+        if (localStorage.getItem("farmora_lang") === "ur") {
+          document.documentElement.lang = "ur";
+          document.documentElement.dir = "rtl";
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

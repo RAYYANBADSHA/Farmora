@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-const WS_BASE = import.meta.env.VITE_WS_URL || "ws://localhost:8000";
+import { WS_BASE } from "../api/client";
 
 export function useAuctionSocket(listingId, onMessage) {
   const [connected, setConnected] = useState(false);

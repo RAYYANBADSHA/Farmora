@@ -26,7 +26,13 @@ class ListingAdmin(admin.ModelAdmin):
 
     @admin.action(description="Approve selected listings (set status to ACTIVE)")
     def approve_listings(self, request, queryset):
-        updated = queryset.update(status=Listing.Status.ACTIVE)
+        # Per-row mark_live (not a bulk update) so fixed-price listings get
+        # their expiry date, same as approving from the Admin Dashboard.
+        updated = 0
+        for listing in queryset:
+            listing.mark_live()
+            listing.save(update_fields=["status", "expires_at"])
+            updated += 1
         self.message_user(request, f"{updated} listing(s) approved and now active.")
 
     @admin.action(description="Reject selected listings")

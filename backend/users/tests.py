@@ -7,6 +7,7 @@ from PIL import Image
 from rest_framework.test import APIClient
 
 from .models import User
+from users.testing import api_login
 
 
 def make_image(name="t.jpg"):
@@ -27,7 +28,7 @@ class RegistrationTests(TestCase):
 
     def test_two_traders_with_blank_phone_and_cnic_both_register(self):
         payload = lambda username, email: {
-            "username": username, "email": email, "password": "SecurePass123",
+            "username": username, "email": email, "full_name": username, "password": "SecurePass123",
             "password_confirm": "SecurePass123", "role": "TRADER",
             "phone_number": "", "location": "Lahore", "cnic_number": "", "pvmc_license_number": "",
         }
@@ -35,15 +36,15 @@ class RegistrationTests(TestCase):
         r2 = self.client.post("/api/auth/register/", payload("buyer2", "b2@test.com"), format="json")
         self.assertEqual(r1.status_code, 201)
         self.assertEqual(r2.status_code, 201)
-        self.assertIsNone(User.objects.get(username="buyer1").cnic_number)
-        self.assertIsNone(User.objects.get(username="buyer2").cnic_number)
+        self.assertIsNone(User.objects.get(email="b1@test.com").cnic_number)
+        self.assertIsNone(User.objects.get(email="b2@test.com").cnic_number)
 
     def test_trader_registration_does_not_require_cnic_number(self):
         # CNIC is opt-in from the profile page now, not a signup gate — a
         # trader can register, browse, list, and bid with no CNIC at all,
         # and add it later whenever they want the "Verified" badge.
         r = self.client.post("/api/auth/register/", {
-            "username": "trader_no_cnic", "email": "s@test.com", "password": "SecurePass123",
+            "username": "trader_no_cnic", "email": "s@test.com", "full_name": "Trader", "password": "SecurePass123",
             "password_confirm": "SecurePass123", "role": "TRADER", "location": "Lahore",
         }, format="json")
         self.assertEqual(r.status_code, 201)
@@ -75,8 +76,7 @@ class SuspensionAndBanEnforcementTests(TestCase):
         self.admin = User.objects.create_superuser(username="admin1", password="p12345678", email="a@a.com")
 
     def _login(self, username, password="p12345678"):
-        r = self.client.post("/api/auth/login/", {"username": username, "password": password}, format="json")
-        return r.json().get("access")
+        return api_login(self.client, username, password)
 
     def test_suspension_invalidates_existing_token_immediately(self):
         token = self._login("target")
@@ -130,8 +130,7 @@ class VerificationWorkflowTests(TestCase):
         self.admin = User.objects.create_superuser(username="veradmin", password="p12345678", email="a@a.com")
 
     def _auth_as(self, username, password="p12345678"):
-        r = self.client.post("/api/auth/login/", {"username": username, "password": password}, format="json")
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+        api_login(self.client, username, password)
 
     def test_upload_document_then_admin_approves(self):
         self._auth_as("verseller")
@@ -168,3 +167,123 @@ class VerificationWorkflowTests(TestCase):
         r = self.client.patch("/api/auth/profile/", {"cnic_number": "99999-9999999-9"}, format="json")
         self.assertEqual(r.json()["cnic_number"], "99999-9999999-9")
         self.assertFalse(r.json()["cnic_verified"])
+
+
+class RegistrationOtpSecurityTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.user = User.objects.create_user(username="otpuser", email="otp@test.pk", password="SecurePass123")
+
+    def _send(self):
+        from unittest import mock
+        from . import registration_otp
+
+        with mock.patch.object(registration_otp, "_generate_code", return_value="123456"):
+            registration_otp.send_registration_otp(self.user)
+        self.user.refresh_from_db()
+
+    def test_code_is_stored_hashed_not_in_plain_text(self):
+        self._send()
+        self.assertNotEqual(self.user.registration_otp_code, "123456")
+        self.assertNotIn("123456", self.user.registration_otp_code)
+
+    def test_correct_code_verifies(self):
+        from .registration_otp import verify_registration_otp
+
+        self._send()
+        self.assertTrue(verify_registration_otp(self.user, "123456"))
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.email_verified)
+
+    def test_code_is_burned_after_max_wrong_attempts(self):
+        from .registration_otp import MAX_OTP_ATTEMPTS, verify_registration_otp
+
+        self._send()
+        for _ in range(MAX_OTP_ATTEMPTS):
+            self.assertFalse(verify_registration_otp(self.user, "000000"))
+        # Even the right code no longer works — a new one must be requested.
+        self.assertFalse(verify_registration_otp(self.user, "123456"))
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.email_verified)
+
+    def test_resending_resets_the_attempt_counter(self):
+        from .registration_otp import MAX_OTP_ATTEMPTS, verify_registration_otp
+
+        self._send()
+        for _ in range(MAX_OTP_ATTEMPTS):
+            verify_registration_otp(self.user, "000000")
+        self._send()
+        self.assertTrue(verify_registration_otp(self.user, "123456"))
+
+
+class DuplicateEmailTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        User.objects.create_user(username="first", email="taken@test.pk", password="SecurePass123")
+
+    def test_registration_with_existing_email_is_rejected_case_insensitively(self):
+        r = self.client.post("/api/auth/register/", {
+            "email": "TAKEN@test.pk", "full_name": "Second Person",
+            "password": "SecurePass123!x", "password_confirm": "SecurePass123!x",
+        }, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("email", r.json())
+        self.assertEqual(User.objects.filter(email__iexact="taken@test.pk").count(), 1)
+
+    def test_email_cannot_be_changed_from_profile(self):
+        user = User.objects.get(username="first")
+        self.client.force_authenticate(user)
+        self.client.patch("/api/auth/profile/", {"email": "someone-else@test.pk"}, format="json")
+        user.refresh_from_db()
+        self.assertEqual(user.email, "taken@test.pk")
+
+
+class GoogleLoginTakeoverTests(TestCase):
+    """Pre-account-takeover: an attacker registers victim@... with their own
+    password but never verifies it. When the real owner later signs in with
+    Google, the attacker's password must stop working."""
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+
+    def _google_login(self, email):
+        from unittest import mock
+
+        from django.test import override_settings
+
+        google_payload = {"aud": "test-client-id", "email": email, "email_verified": "true"}
+        response = mock.Mock(status_code=200)
+        response.json.return_value = google_payload
+        with override_settings(GOOGLE_CLIENT_ID="test-client-id"), \
+                mock.patch("users.views.requests.get", return_value=response):
+            return self.client.post("/api/auth/social/google/", {"credential": "x"}, format="json")
+
+    def test_unverified_squatter_password_is_discarded(self):
+        squatter = User.objects.create_user(
+            username="victim", email="victim@test.pk", password="attacker-knows-this"
+        )
+        self.assertFalse(squatter.email_verified)
+
+        r = self._google_login("victim@test.pk")
+        self.assertEqual(r.status_code, 200)
+
+        squatter.refresh_from_db()
+        self.assertTrue(squatter.email_verified)
+        self.assertFalse(squatter.has_usable_password())
+        self.assertFalse(squatter.check_password("attacker-knows-this"))
+
+    def test_verified_account_keeps_its_password(self):
+        owner = User.objects.create_user(
+            username="owner", email="owner@test.pk", password="owners-own-password", email_verified=True
+        )
+        self.assertEqual(self._google_login("owner@test.pk").status_code, 200)
+        owner.refresh_from_db()
+        self.assertTrue(owner.check_password("owners-own-password"))
+
+    def test_banned_account_cannot_sign_in_with_google(self):
+        User.objects.create_user(
+            username="banned", email="banned@test.pk", password="x-Secure-123", email_verified=True, is_active=False
+        )
+        self.assertEqual(self._google_login("banned@test.pk").status_code, 403)

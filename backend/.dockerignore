@@ -1,0 +1,13 @@
+# Keep the image small and free of secrets/local data.
+.env
+*.env
+!.env.example
+venv/
+__pycache__/
+*.pyc
+media/
+private_media/
+staticfiles/
+_icons/
+*.sqlite3
+.pytest_cache/

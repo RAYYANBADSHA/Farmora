@@ -6,6 +6,8 @@ from django.contrib.auth.models import AnonymousUser
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from rest_framework_simplejwt.tokens import AccessToken
 
+from config.jwt_enforcement import token_predates_revocation
+
 
 @database_sync_to_async
 def get_user_from_token(token):
@@ -17,7 +19,7 @@ def get_user_from_token(token):
         # Same enforcement as EnforcingJWTAuthentication for the REST API —
         # a suspended/banned user shouldn't be able to bid or message live
         # over an existing WebSocket connection either.
-        if not user.is_active or user.is_suspended:
+        if not user.is_active or user.is_suspended or token_predates_revocation(user, validated):
             return AnonymousUser()
         return user
     except (InvalidToken, TokenError, User.DoesNotExist, KeyError):

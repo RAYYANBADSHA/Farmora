@@ -2,12 +2,15 @@ import io
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.cache import cache
-from django.test import TestCase
+from unittest import mock
+
+from django.test import TestCase, override_settings
 from PIL import Image
 from rest_framework.test import APIClient
 
 from users.models import User
 from .models import Listing
+from users.testing import api_login
 
 
 def make_image(name="t.jpg"):
@@ -17,6 +20,10 @@ def make_image(name="t.jpg"):
     return SimpleUploadedFile(name, buf.read(), content_type="image/jpeg")
 
 
+# make_image() is a plain green square, not a real cow photo, so the cattle
+# gate would (correctly) refuse these COW listings. Turn it off here; the
+# refusal itself is covered by CowListingPhotoGateTests below.
+@override_settings(DISEASE_CATTLE_GATE_ENABLED=False)
 class ListingCreationTests(TestCase):
     def setUp(self):
         cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
@@ -24,14 +31,13 @@ class ListingCreationTests(TestCase):
         self.seller = User.objects.create_user(
             username="lseller", password="p12345678", role=User.Role.TRADER, cnic_number="1"
         )
-        r = self.client.post("/api/auth/login/", {"username": "lseller", "password": "p12345678"}, format="json")
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+        api_login(self.client, "lseller", "p12345678")
 
     def _payload(self, **overrides):
         payload = {
             "title": "Test Cow", "animal_type": "COW", "age_months": 20, "weight_kg": "250.00",
             "purpose": "DAIRY", "listing_mode": "FIXED", "starting_price": "50000.00",
-            "location": "Lahore", "uploaded_images": [make_image()],
+            "city": "Lahore", "location": "Lahore", "uploaded_images": [make_image()],
         }
         payload.update(overrides)
         return payload
@@ -78,8 +84,7 @@ class ListingModificationRuleTests(TestCase):
         )
 
     def _auth_as(self, username):
-        r = self.client.post("/api/auth/login/", {"username": username, "password": "p12345678"}, format="json")
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+        api_login(self.client, username, "p12345678")
 
     def test_owner_can_edit_before_any_bid(self):
         self._auth_as("mseller")
@@ -138,14 +143,12 @@ class ListingVisibilityTests(TestCase):
         self.assertEqual(r.status_code, 404)
 
     def test_unrelated_authenticated_user_cannot_see_pending_listing(self):
-        r = self.client.post("/api/auth/login/", {"username": "obuyer", "password": "p12345678"}, format="json")
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+        api_login(self.client, "obuyer", "p12345678")
         r = self.client.get(f"/api/listings/{self.pending.id}/")
         self.assertEqual(r.status_code, 404)
 
     def test_owner_can_see_own_pending_listing(self):
-        r = self.client.post("/api/auth/login/", {"username": "vseller", "password": "p12345678"}, format="json")
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+        api_login(self.client, "vseller", "p12345678")
         r = self.client.get(f"/api/listings/{self.pending.id}/")
         self.assertEqual(r.status_code, 200)
 
@@ -157,3 +160,31 @@ class ListingVisibilityTests(TestCase):
         )
         r = self.client.get(f"/api/listings/{active.id}/bids/")
         self.assertEqual(r.status_code, 200)
+
+
+class CowListingPhotoGateTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        User.objects.create_user(
+            username="gseller", password="p12345678", role=User.Role.TRADER, cnic_number="1"
+        )
+        api_login(self.client, "gseller", "p12345678")
+
+    def _post(self, animal_type):
+        return self.client.post("/api/listings/", {
+            "title": "Gate test", "animal_type": animal_type, "age_months": 20, "weight_kg": "250.00",
+            "purpose": "DAIRY", "listing_mode": "FIXED", "starting_price": "50000.00",
+            "city": "Lahore", "location": "Lahore", "uploaded_images": [make_image()],
+        }, format="multipart")
+
+    @mock.patch("disease_detection.species_gate.species_issues", return_value=(["not_cattle"], {}))
+    def test_cow_listing_with_non_cow_first_photo_is_refused(self, _gate):
+        r = self._post("COW")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("uploaded_images", r.data)
+        self.assertFalse(Listing.objects.exists())
+
+    @mock.patch("disease_detection.species_gate.species_issues", return_value=([], {}))
+    def test_cow_listing_with_cow_first_photo_is_accepted(self, _gate):
+        self.assertEqual(self._post("COW").status_code, 201)

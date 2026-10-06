@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import client from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import { useConversationSocket } from "../hooks/useConversationSocket";
+import ChatImage from "../components/domain/ChatImage";
+import { parseApiError } from "../utils/parseApiError";
+import { formatCurrency } from "../utils/formatCurrency";
 import Header from "../components/layout/Header";
 import EmptyState from "../components/ui/EmptyState";
 import ErrorState from "../components/ui/ErrorState";
+import { usePageTitle } from "../hooks/usePageTitle";
 
 const CONVERSATIONS_REFRESH_MIN_INTERVAL_MS = 2000;
 const NEAR_BOTTOM_THRESHOLD_PX = 120;
@@ -22,6 +26,7 @@ function formatDateLabel(isoString) {
 }
 
 export default function Messages() {
+  usePageTitle("Messages");
   const { user } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeId = searchParams.get("c");
@@ -31,6 +36,11 @@ export default function Messages() {
   const [messages, setMessages] = useState([]);
   const [threadStatus, setThreadStatus] = useState("idle");
   const [draft, setDraft] = useState("");
+  const [photo, setPhoto] = useState(null);
+  const [sendError, setSendError] = useState("");
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const photoInputRef = useRef(null);
   const [hasNewBelow, setHasNewBelow] = useState(false); // WhatsApp-style "new messages" indicator when scrolled up
   const bottomRef = useRef(null);
   const scrollContainerRef = useRef(null);
@@ -84,6 +94,7 @@ export default function Messages() {
       .get(`/messaging/conversations/${activeId}/messages/`)
       .then(({ data }) => {
         setMessages(data.results ?? data);
+        setHasMore(Boolean(data.has_more));
         setThreadStatus("ready");
         // Opening a thread marks its messages read server-side immediately
         // (see MessageListCreateView.get_queryset). Reflect that in the UI
@@ -97,6 +108,29 @@ export default function Messages() {
   };
 
   useEffect(loadThread, [activeId]);
+
+  // "Load older messages" — prepends the previous page and keeps the view
+  // anchored on the message the reader was looking at.
+  const loadOlder = async () => {
+    if (!messages[0] || loadingOlder) return;
+    setLoadingOlder(true);
+    const container = scrollContainerRef.current;
+    const previousHeight = container?.scrollHeight ?? 0;
+    try {
+      const { data } = await client.get(`/messaging/conversations/${activeId}/messages/`, {
+        params: { before: messages[0].id },
+      });
+      setMessages((prev) => [...data.results, ...prev]);
+      setHasMore(Boolean(data.has_more));
+      requestAnimationFrame(() => {
+        if (container) container.scrollTop = container.scrollHeight - previousHeight;
+      });
+    } catch {
+      // leave the button in place to retry
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   const resyncThread = () => {
     if (!activeId) return;
@@ -145,7 +179,7 @@ export default function Messages() {
     if (!latest || latest.id === lastMessageId.current) return;
 
     const isFirstLoadOfThread = lastMessageId.current === null;
-    const isOwnMessage = latest.sender_username === user?.username;
+    const isOwnMessage = latest.sender === user?.id;
     lastMessageId.current = latest.id;
 
     if (isFirstLoadOfThread || isOwnMessage || isNearBottomRef.current) {
@@ -194,14 +228,25 @@ export default function Messages() {
 
   const sendMessage = async (e) => {
     e.preventDefault();
-    if (!draft.trim()) return;
+    if (!draft.trim() && !photo) return;
     const body = draft;
+    const attached = photo;
     setDraft("");
+    setPhoto(null);
+    setSendError("");
     try {
-      const { data } = await client.post(`/messaging/conversations/${activeId}/messages/`, { body });
+      let payload = { body };
+      if (attached) {
+        payload = new FormData();
+        payload.append("body", body);
+        payload.append("image", attached);
+      }
+      const { data } = await client.post(`/messaging/conversations/${activeId}/messages/`, payload);
       appendMessage(data);
-    } catch {
+    } catch (err) {
       setDraft(body);
+      setPhoto(attached);
+      setSendError(parseApiError(err, "Message not sent — please try again."));
     }
   };
 
@@ -221,22 +266,37 @@ export default function Messages() {
             <button
               key={c.id}
               onClick={() => setSearchParams({ c: c.id })}
-              className={`w-full text-left px-4 py-3 border-b border-line text-sm transition ${
+              className={`w-full text-start px-4 py-3 border-b border-line text-sm transition flex gap-3 ${
                 c.id === activeId ? "bg-paper" : "hover:bg-paper"
               }`}
             >
-              <div className="flex justify-between items-baseline">
-                <span className="font-medium text-ink truncate">{c.listing_title}</span>
-                {c.unread_count > 0 && (
-                  <span className="bg-clay text-paper text-[10px] rounded-full w-4 h-4 flex items-center justify-center shrink-0">
-                    {c.unread_count}
-                  </span>
+              {/* Thumbnail so buyer/seller can tell listings apart at a
+                  glance — a title alone isn't enough when someone has
+                  several similarly-named animals for sale. */}
+              <div className="w-11 h-11 shrink-0 bg-forest-light overflow-hidden">
+                {c.listing_image && (
+                  <img src={c.listing_image} alt={c.listing_title} className="w-full h-full object-cover" />
                 )}
               </div>
-              <p className="text-ink/50 text-xs truncate">
-                {user?.id === c.buyer ? c.seller_username : c.buyer_username}
-              </p>
-              {c.last_message && <p className="text-ink/40 text-xs truncate mt-0.5">{c.last_message.body}</p>}
+              <div className="min-w-0 flex-1">
+                <div className="flex justify-between items-baseline">
+                  <span className="font-medium text-ink truncate">{c.listing_title}</span>
+                  {c.unread_count > 0 && (
+                    <span className="bg-clay text-paper text-[10px] rounded-full w-4 h-4 flex items-center justify-center shrink-0">
+                      {c.unread_count}
+                    </span>
+                  )}
+                </div>
+                <p className="text-ink/50 text-xs truncate">
+                  {user?.id === c.buyer ? c.seller_name : c.buyer_name}
+                  {c.listing_price != null && ` · ${formatCurrency(c.listing_price)}`}
+                </p>
+                {c.last_message && (
+                  <p className="text-ink/40 text-xs truncate mt-0.5">
+                    {c.last_message.body || (c.last_message.has_image ? "📷 Photo" : "")}
+                  </p>
+                )}
+              </div>
             </button>
           ))}
         </aside>
@@ -256,7 +316,28 @@ export default function Messages() {
                 >
                   &larr;
                 </button>
-                <p className="font-medium text-ink">{activeConversation?.listing_title}</p>
+                {activeConversation && (
+                  <Link
+                    to={`/listings/${activeConversation.listing}`}
+                    className="flex items-center gap-3 min-w-0 hover:opacity-80 transition"
+                  >
+                    <div className="w-9 h-9 shrink-0 bg-forest-light overflow-hidden">
+                      {activeConversation.listing_image && (
+                        <img
+                          src={activeConversation.listing_image}
+                          alt={activeConversation.listing_title}
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-medium text-ink truncate">{activeConversation.listing_title}</p>
+                      {activeConversation.listing_price != null && (
+                        <p className="text-xs text-ink/50">{formatCurrency(activeConversation.listing_price)}</p>
+                      )}
+                    </div>
+                  </Link>
+                )}
               </div>
 
               <div
@@ -267,19 +348,31 @@ export default function Messages() {
               >
                 {threadStatus === "loading" && <p className="text-sm text-ink/40">Loading…</p>}
                 {threadStatus === "error" && <ErrorState onRetry={loadThread} />}
+                {threadStatus === "ready" && hasMore && (
+                  <div className="text-center my-2">
+                    <button
+                      type="button"
+                      onClick={loadOlder}
+                      disabled={loadingOlder}
+                      className="text-xs font-mono uppercase tracking-wide text-ink/50 hover:text-ink"
+                    >
+                      {loadingOlder ? "Loading…" : "Load older messages"}
+                    </button>
+                  </div>
+                )}
                 {threadStatus === "ready" &&
                   messages.map((m, i) => {
                     const prev = messages[i - 1];
                     const next = messages[i + 1];
-                    const isOwn = m.sender_username === user?.username;
+                    const isOwn = m.sender === user?.id;
                     const sameDay = (a, b) => a && new Date(a).toDateString() === new Date(b).toDateString();
                     const withinGroupingWindow = (a, b) => Math.abs(new Date(a) - new Date(b)) < 5 * 60 * 1000;
 
                     const isNewDay = !sameDay(prev?.created_at, m.created_at);
                     const groupedWithPrev =
-                      prev && prev.sender_username === m.sender_username && !isNewDay && withinGroupingWindow(prev.created_at, m.created_at);
+                      prev && prev.sender === m.sender && !isNewDay && withinGroupingWindow(prev.created_at, m.created_at);
                     const groupedWithNext =
-                      next && next.sender_username === m.sender_username && sameDay(m.created_at, next.created_at) && withinGroupingWindow(m.created_at, next.created_at);
+                      next && next.sender === m.sender && sameDay(m.created_at, next.created_at) && withinGroupingWindow(m.created_at, next.created_at);
 
                     return (
                       <div key={m.id}>
@@ -290,13 +383,21 @@ export default function Messages() {
                         )}
                         <div
                           className={`max-w-[75%] px-3 py-2 text-sm ${groupedWithPrev ? "mt-0.5" : "mt-2"} ${
-                            isOwn ? "ml-auto bg-ink text-paper" : "bg-paper border border-line text-ink"
+                            isOwn ? "ms-auto bg-ink text-paper" : "bg-paper border border-line text-ink"
                           }`}
                         >
-                          {m.body}
+                          {m.has_image && <ChatImage messageId={m.id} />}
+                          {m.body && <p className={m.has_image ? "mt-1" : ""}>{m.body}</p>}
                         </div>
+                        {!isOwn && m.safety_flag && (
+                          <p className="max-w-[75%] mt-1 text-[11px] text-clay border-s-2 border-clay ps-2">
+                            {m.safety_flag === "SHARE_CODE"
+                              ? "Safety tip: never share a verification code or OTP. Farmora and real buyers will never ask for one."
+                              : "Safety tip: don't pay any advance or token money before you've seen the animal in person."}
+                          </p>
+                        )}
                         {!groupedWithNext && (
-                          <p className={`text-[10px] text-ink/40 font-mono mt-0.5 ${isOwn ? "text-right" : "text-left"}`}>
+                          <p className={`text-[10px] text-ink/40 font-mono mt-0.5 ${isOwn ? "text-end" : "text-start"}`}>
                             {new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
                             {isOwn && <span>{m.is_read ? " · Read" : " · Sent"}</span>}
                           </p>
@@ -316,7 +417,38 @@ export default function Messages() {
                 </button>
               )}
 
+              {(photo || sendError) && (
+                <div className="border-t border-line px-3 pt-2 text-xs flex items-center gap-2">
+                  {photo && (
+                    <>
+                      <span className="text-ink/60 truncate">📷 {photo.name}</span>
+                      <button type="button" onClick={() => setPhoto(null)} className="text-clay">
+                        Remove
+                      </button>
+                    </>
+                  )}
+                  {sendError && <span className="text-clay">{sendError}</span>}
+                </div>
+              )}
               <form onSubmit={sendMessage} className="border-t border-line p-3 flex gap-2">
+                <input
+                  ref={photoInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    setPhoto(e.target.files[0] ?? null);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  aria-label="Attach a photo"
+                  className="border border-line px-3 text-sm text-ink/70 hover:text-ink hover:border-ink"
+                >
+                  📷
+                </button>
                 <input
                   type="text"
                   value={draft}

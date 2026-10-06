@@ -6,9 +6,12 @@ from rest_framework import generics, permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from listings.models import Listing
+from listings.models import Listing, ListingImage
 from notifications.models import Notification
 from notifications.services import notify
+from listings.images import process_listing_image
+from safety.models import is_blocked_between
+from .safety import safety_flag_for
 from .models import Conversation, Message
 from .serializers import ConversationSerializer, MessageSerializer, MessageCreateSerializer
 
@@ -25,8 +28,10 @@ def broadcast_new_message(conversation_id, message):
                 "id": str(message.id),
                 "conversation": str(conversation_id),
                 "sender": str(message.sender_id),
-                "sender_username": message.sender.username,
+                "sender_name": message.sender.public_name,
                 "body": message.body,
+                "has_image": bool(message.image),
+                "safety_flag": message.safety_flag,
                 "created_at": message.created_at.isoformat(),
                 "is_read": False,
             },
@@ -67,7 +72,12 @@ class ConversationListCreateView(generics.ListCreateAPIView):
             Conversation.objects.filter(Q(buyer=user) | Q(seller=user))
             .select_related("listing", "buyer", "seller")
             .prefetch_related(
-                Prefetch("messages", queryset=Message.objects.order_by("-created_at"), to_attr="_ordered_messages")
+                Prefetch("messages", queryset=Message.objects.order_by("-created_at"), to_attr="_ordered_messages"),
+                Prefetch(
+                    "listing__images",
+                    queryset=ListingImage.objects.order_by("-is_primary", "uploaded_at"),
+                    to_attr="_ordered_images",
+                ),
             )
             .annotate(
                 unread_count=Count("messages", filter=Q(messages__is_read=False) & ~Q(messages__sender=user))
@@ -81,6 +91,8 @@ class ConversationListCreateView(generics.ListCreateAPIView):
 
         if listing.seller_id == request.user.id:
             return Response({"detail": "You can't start a conversation about your own listing."}, status=400)
+        if is_blocked_between(request.user, listing.seller):
+            return Response({"detail": "You can't message this seller."}, status=403)
 
         conversation, _ = Conversation.objects.get_or_create(
             listing=listing, buyer=request.user, defaults={"seller": listing.seller}
@@ -120,6 +132,7 @@ class MessageListCreateView(generics.ListCreateAPIView):
     """
     permission_classes = [permissions.IsAuthenticated]
     pagination_class = None
+    PAGE_SIZE = 50
 
     def get_conversation(self):
         conversation = get_object_or_404(Conversation, pk=self.kwargs["conversation_id"])
@@ -143,24 +156,66 @@ class MessageListCreateView(generics.ListCreateAPIView):
             broadcast_messages_read(conversation.id, unread_ids)
         return conversation.messages.select_related("sender")
 
+    def list(self, request, *args, **kwargs):
+        """The newest PAGE_SIZE messages, oldest first — or, with
+        ?before=<message id>, the PAGE_SIZE before that one ("load older").
+        has_more says whether anything older remains."""
+        queryset = self.get_queryset().order_by("-created_at")
+        before_id = request.query_params.get("before")
+        if before_id:
+            anchor = queryset.filter(pk=before_id).first()
+            if anchor:
+                queryset = queryset.filter(created_at__lt=anchor.created_at)
+        page = list(queryset[: self.PAGE_SIZE + 1])
+        has_more = len(page) > self.PAGE_SIZE
+        page = page[: self.PAGE_SIZE][::-1]
+        return Response({"results": MessageSerializer(page, many=True).data, "has_more": has_more})
+
     def get_serializer_class(self):
         return MessageCreateSerializer if self.request.method == "POST" else MessageSerializer
 
     def create(self, request, *args, **kwargs):
         conversation = self.get_conversation()
+        recipient = conversation.other_participant(request.user)
+        if is_blocked_between(request.user, recipient):
+            return Response({"detail": "You can't send messages in this conversation."}, status=403)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        message = Message.objects.create(conversation=conversation, sender=request.user, **serializer.validated_data)
+        body = serializer.validated_data["body"]
+        image = serializer.validated_data.get("image")
+        if image:
+            image, _ = process_listing_image(image)  # resize + strip GPS, same as listing photos
+        message = Message.objects.create(
+            conversation=conversation, sender=request.user, body=body, image=image,
+            safety_flag=safety_flag_for(body),
+        )
 
         conversation.save()  # bumps updated_at via auto_now, so recently-active threads sort first
 
-        recipient = conversation.other_participant(request.user)
         notify(
             user=recipient,
             notification_type=Notification.Type.NEW_MESSAGE,
-            message=f"New message from {request.user.username} about '{conversation.listing.title}'.",
+            message=f"New message from {request.user.public_name} about '{conversation.listing.title}'."[:255],
             related_listing_id=conversation.listing_id,
         )
         broadcast_new_message(conversation.id, message)
 
         return Response(MessageSerializer(message).data, status=201)
+
+
+class MessageImageView(APIView):
+    """GET /api/messaging/messages/<id>/image/ — a chat photo, only for the
+    conversation's two participants (404 for anyone else)."""
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, pk):
+        from django.http import FileResponse, Http404
+
+        message = get_object_or_404(
+            Message.objects.select_related("conversation"),
+            Q(conversation__buyer=request.user) | Q(conversation__seller=request.user),
+            pk=pk,
+        )
+        if not message.image:
+            raise Http404
+        return FileResponse(message.image.open("rb"), content_type="image/jpeg")

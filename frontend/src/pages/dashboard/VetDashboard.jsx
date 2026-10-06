@@ -12,6 +12,8 @@ import { StatCardSkeleton } from "../../components/ui/Skeleton";
 import AppointmentStatusBadge from "../../components/domain/AppointmentStatusBadge";
 import { formatCurrency } from "../../utils/formatCurrency";
 import { parseApiError } from "../../utils/parseApiError";
+import { downloadProtectedFile } from "../../utils/checkout";
+import { usePageTitle } from "../../hooks/usePageTitle";
 
 const NAV_ITEMS = [
   { to: "/dashboard/vet", label: "Consultation Queue" },
@@ -72,6 +74,18 @@ function PrescriptionForm({ appointmentId, onDone }) {
 
 function ConsultationCard({ appointment, onAction, refresh }) {
   const [showPrescriptionForm, setShowPrescriptionForm] = useState(false);
+  const [declining, setDeclining] = useState(false);
+  const [reason, setReason] = useState("");
+  const [fileError, setFileError] = useState("");
+
+  const isDecline = appointment.status === "PENDING";
+  const declineLabel = isDecline ? "Decline" : "Cancel";
+
+  const confirmDecline = () => {
+    onAction(appointment.id, "cancel", reason);
+    setDeclining(false);
+    setReason("");
+  };
 
   return (
     <Panel>
@@ -87,7 +101,7 @@ function ConsultationCard({ appointment, onAction, refresh }) {
           )}
           <p className="text-xs text-ink/40 mt-1 font-mono">
             {appointment.slot_detail?.date} at {appointment.slot_detail?.start_time?.slice(0, 5)} ·{" "}
-            {formatCurrency(appointment.consultation_fee)} ({appointment.payment_status.toLowerCase()})
+            {formatCurrency(appointment.consultation_fee)} ({appointment.payment_status.toLowerCase().replace("_", " ")})
           </p>
         </div>
         <div className="flex flex-col gap-2 shrink-0">
@@ -96,9 +110,11 @@ function ConsultationCard({ appointment, onAction, refresh }) {
               <Button size="compact" onClick={() => onAction(appointment.id, "confirm")}>
                 Confirm
               </Button>
-              <Button size="compact" variant="destructive" onClick={() => onAction(appointment.id, "cancel")}>
-                Decline
-              </Button>
+              {!declining && (
+                <Button size="compact" variant="destructive" onClick={() => setDeclining(true)}>
+                  Decline
+                </Button>
+              )}
             </>
           )}
           {appointment.status === "CONFIRMED" && (
@@ -106,9 +122,11 @@ function ConsultationCard({ appointment, onAction, refresh }) {
               <Button size="compact" onClick={() => onAction(appointment.id, "complete")}>
                 Mark Complete
               </Button>
-              <Button size="compact" variant="destructive" onClick={() => onAction(appointment.id, "cancel")}>
-                Cancel
-              </Button>
+              {!declining && (
+                <Button size="compact" variant="destructive" onClick={() => setDeclining(true)}>
+                  Cancel
+                </Button>
+              )}
             </>
           )}
           {appointment.status === "COMPLETED" && !appointment.prescription && (
@@ -116,15 +134,59 @@ function ConsultationCard({ appointment, onAction, refresh }) {
               {showPrescriptionForm ? "Close" : "Write Prescription"}
             </Button>
           )}
-          {appointment.prescription && (
-            <a href={appointment.prescription.pdf_file} target="_blank" rel="noreferrer">
-              <Button size="compact" variant="secondary">
-                View Prescription
-              </Button>
-            </a>
+          {appointment.has_symptom_image && (
+            <Button
+              size="compact"
+              variant="secondary"
+              onClick={() =>
+                downloadProtectedFile(
+                  `/vet/appointments/${appointment.id}/symptom-image/`,
+                  `symptoms_${appointment.id.slice(0, 8)}`
+                ).catch(() => setFileError("Couldn't load that file — please try again."))
+              }
+            >
+              Symptom Photo
+            </Button>
+          )}
+          {appointment.prescription?.has_pdf && (
+            <Button
+              size="compact"
+              variant="secondary"
+              onClick={() =>
+                downloadProtectedFile(
+                  `/vet/appointments/${appointment.id}/prescription/pdf/`,
+                  `prescription_${appointment.id.slice(0, 8)}.pdf`
+                ).catch(() => setFileError("Couldn't load that file — please try again."))
+              }
+            >
+              View Prescription
+            </Button>
           )}
         </div>
       </div>
+      {fileError && <p className="text-xs text-clay mt-2">{fileError}</p>}
+      {declining && (
+        <div className="mt-4 border-t border-line pt-4 space-y-2">
+          <p className="text-xs text-ink/50">
+            Let the patient know why (optional) — they'll see this on their end.
+          </p>
+          <textarea
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            rows={2}
+            placeholder={isDecline ? "e.g. Fully booked this week, please rebook." : "e.g. Emergency came up, sorry for the short notice."}
+            className="w-full border border-line bg-paper px-3 py-2 text-sm focus:outline-none focus:border-ink"
+          />
+          <div className="flex gap-2">
+            <Button size="compact" variant="destructive" onClick={confirmDecline}>
+              Confirm {declineLabel}
+            </Button>
+            <Button size="compact" variant="secondary" onClick={() => { setDeclining(false); setReason(""); }}>
+              Never Mind
+            </Button>
+          </div>
+        </div>
+      )}
       {showPrescriptionForm && (
         <PrescriptionForm
           appointmentId={appointment.id}
@@ -138,9 +200,35 @@ function ConsultationCard({ appointment, onAction, refresh }) {
   );
 }
 
+/** What the vet has earned through Farmora, been paid, and is still owed. */
+function EarningsSummary() {
+  const [earnings, setEarnings] = useState(null);
+  useEffect(() => {
+    client.get("/payments/vet/earnings/").then(({ data }) => setEarnings(data)).catch(() => {});
+  }, []);
+  if (!earnings) return null;
+  return (
+    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8 pb-6 border-b border-line">
+      {[
+        ["Paid consultations", earnings.consultations_paid],
+        ["Your earnings", formatCurrency(earnings.net_earned)],
+        ["Paid out to you", formatCurrency(earnings.paid_out)],
+        ["Balance owed", formatCurrency(earnings.balance_owed)],
+      ].map(([label, value]) => (
+        <div key={label}>
+          <p className="font-mono text-[10px] uppercase tracking-widest text-ink/50">{label}</p>
+          <p className="font-mono text-xl text-ink">{value}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function VetDashboard() {
+  usePageTitle("Vet dashboard");
   const [appointments, setAppointments] = useState([]);
   const [status, setStatus] = useState("loading");
+  const [actionError, setActionError] = useState("");
 
   const load = () => {
     setStatus("loading");
@@ -155,12 +243,13 @@ export default function VetDashboard() {
 
   useEffect(load, []);
 
-  const handleAction = async (id, action) => {
+  const handleAction = async (id, action, reason) => {
+    setActionError("");
     try {
-      await client.post(`/vet/appointments/${id}/action/`, { action });
+      await client.post(`/vet/appointments/${id}/action/`, reason ? { action, reason } : { action });
       load();
-    } catch {
-      /* leave the card as-is; the vet can retry */
+    } catch (err) {
+      setActionError(parseApiError(err, "That didn't go through — please try again."));
     }
   };
 
@@ -181,6 +270,12 @@ export default function VetDashboard() {
         )}
 
         {status === "error" && <ErrorState onRetry={load} />}
+        <EarningsSummary />
+        {actionError && (
+          <div className="mb-6">
+            <Alert variant="error">{actionError}</Alert>
+          </div>
+        )}
 
         {status === "ready" && appointments.length === 0 && (
           <EmptyState title="No consultations yet" description="Requests will appear here once patients book your open slots." />

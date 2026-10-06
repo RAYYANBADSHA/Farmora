@@ -12,6 +12,8 @@ backend/private_media/
 .env
 *.env
 !.env.example
+.env.production
+!.env.production.example
 
 # Node / React
 node_modules/

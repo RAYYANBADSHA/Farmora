@@ -5,12 +5,17 @@ import Header from "../../components/layout/Header";
 import PageContainer from "../../components/layout/PageContainer";
 import Panel from "../../components/ui/Panel";
 import Button from "../../components/ui/Button";
+import Alert from "../../components/ui/Alert";
 import EmptyState from "../../components/ui/EmptyState";
 import ErrorState from "../../components/ui/ErrorState";
 import AppointmentStatusBadge from "../../components/domain/AppointmentStatusBadge";
+import SaveVetButton from "../../components/domain/SaveVetButton";
 import { formatCurrency } from "../../utils/formatCurrency";
+import { parseApiError } from "../../utils/parseApiError";
+import { goToCheckout, downloadProtectedFile } from "../../utils/checkout";
+import { usePageTitle } from "../../hooks/usePageTitle";
 
-const TABS = ["Appointments", "Diet Plans"];
+const TABS = ["Appointments", "Diet Plans", "Saved Vets"];
 
 function AppointmentCard({ appointment, onAction }) {
   const navigate = useNavigate();
@@ -28,8 +33,11 @@ function AppointmentCard({ appointment, onAction }) {
         <p className="text-sm text-ink/60 mt-1">{appointment.reason}</p>
         <p className="text-xs text-ink/40 mt-1 font-mono">
           {appointment.slot_detail?.date} at {appointment.slot_detail?.start_time?.slice(0, 5)} ·{" "}
-          {formatCurrency(appointment.consultation_fee)} ({appointment.payment_status.toLowerCase()})
+          {formatCurrency(appointment.consultation_fee)} ({appointment.payment_status.toLowerCase().replace("_", " ")})
         </p>
+        {appointment.status === "CANCELLED" && appointment.cancel_reason && (
+          <p className="text-xs text-clay mt-1">Reason: {appointment.cancel_reason}</p>
+        )}
       </div>
       <div className="flex flex-wrap gap-2">
         {canPay && (
@@ -42,12 +50,10 @@ function AppointmentCard({ appointment, onAction }) {
             Join Consultation
           </Button>
         )}
-        {appointment.prescription && (
-          <a href={appointment.prescription.pdf_file} target="_blank" rel="noreferrer">
-            <Button size="compact" variant="secondary">
-              Download Prescription
-            </Button>
-          </a>
+        {appointment.prescription?.has_pdf && (
+          <Button size="compact" variant="secondary" onClick={() => onAction(appointment.id, "prescription")}>
+            Download Prescription
+          </Button>
         )}
         {canCancel && (
           <Button size="compact" variant="destructive" onClick={() => onAction(appointment.id, "cancel")}>
@@ -87,18 +93,49 @@ function DietPlanCard({ plan }) {
   );
 }
 
+function SavedVetCard({ saved, onUnsave }) {
+  const vet = saved.vet;
+  return (
+    <Panel className="flex items-center justify-between gap-4">
+      <div>
+        <h3 className="font-display text-lg text-ink">Dr. {vet.full_name}</h3>
+        <p className="text-sm text-ink/60 mt-1">{vet.specialization || "General livestock care"}</p>
+        <p className="text-xs text-ink/40 mt-1 font-mono">
+          ★ {Number(vet.rating_average).toFixed(1)} ({vet.rating_count}) · {formatCurrency(vet.consultation_fee)}
+        </p>
+      </div>
+      <div className="flex items-center gap-3">
+        <SaveVetButton vetId={vet.id} isSaved={true} onChange={(saved) => !saved && onUnsave(vet.id)} />
+        <Link to={`/health/vets/${vet.id}`}>
+          <Button size="compact" variant="secondary">
+            View & Book
+          </Button>
+        </Link>
+      </div>
+    </Panel>
+  );
+}
+
 export default function MyHealthActivity() {
+  usePageTitle("My health activity");
   const [tab, setTab] = useState("Appointments");
   const [appointments, setAppointments] = useState([]);
   const [dietPlans, setDietPlans] = useState([]);
+  const [savedVets, setSavedVets] = useState([]);
   const [status, setStatus] = useState("loading");
+  const [actionError, setActionError] = useState("");
 
   const load = () => {
     setStatus("loading");
-    Promise.all([client.get("/vet/appointments/mine/"), client.get("/nutrition/history/")])
-      .then(([apptRes, dietRes]) => {
+    Promise.all([
+      client.get("/vet/appointments/mine/"),
+      client.get("/nutrition/history/"),
+      client.get("/vet/saved/"),
+    ])
+      .then(([apptRes, dietRes, savedRes]) => {
         setAppointments(apptRes.data.results ?? apptRes.data);
         setDietPlans(dietRes.data.results ?? dietRes.data);
+        setSavedVets(savedRes.data.results ?? savedRes.data);
         setStatus("ready");
       })
       .catch(() => setStatus("error"));
@@ -107,12 +144,34 @@ export default function MyHealthActivity() {
   useEffect(load, []);
 
   const handleAction = async (id, action) => {
+    setActionError("");
     try {
-      if (action === "pay") await client.post(`/vet/appointments/${id}/pay/`);
+      if (action === "pay") {
+        // Leaves the app for the payment gateway; the appointment flips to
+        // PAID only when the gateway's signed callback reaches the backend.
+        const { data } = await client.post("/payments/consultation/checkout/", { appointment: id });
+        goToCheckout(data.checkout);
+        return;
+      }
+      if (action === "prescription") {
+        await downloadProtectedFile(`/vet/appointments/${id}/prescription/pdf/`, `prescription_${id.slice(0, 8)}.pdf`);
+        return;
+      }
       if (action === "cancel") await client.post(`/vet/appointments/${id}/action/`, { action: "cancel" });
       load();
-    } catch {
-      /* the button state will just not update — user can retry */
+    } catch (err) {
+      setActionError(parseApiError(err, "That didn't go through — please try again."));
+    }
+  };
+
+  const handleUnsave = async (vetId) => {
+    setActionError("");
+    setSavedVets((prev) => prev.filter((s) => s.vet.id !== vetId));
+    try {
+      await client.delete(`/vet/saved/${vetId}/`);
+    } catch (err) {
+      setActionError(parseApiError(err, "Couldn't remove that vet — please try again."));
+      load();
     }
   };
 
@@ -143,6 +202,11 @@ export default function MyHealthActivity() {
 
         {status === "loading" && <p className="text-ink/40 text-sm">Loading…</p>}
         {status === "error" && <ErrorState onRetry={load} />}
+        {actionError && (
+          <div className="mb-4">
+            <Alert variant="error">{actionError}</Alert>
+          </div>
+        )}
 
         {status === "ready" && tab === "Appointments" && (
           appointments.length === 0 ? (
@@ -179,6 +243,26 @@ export default function MyHealthActivity() {
             <div className="space-y-4">
               {dietPlans.map((p) => (
                 <DietPlanCard key={p.id} plan={p} />
+              ))}
+            </div>
+          )
+        )}
+
+        {status === "ready" && tab === "Saved Vets" && (
+          savedVets.length === 0 ? (
+            <EmptyState
+              title="No saved vets yet"
+              description="Tap the star on a vet's profile to save them for later."
+              action={
+                <Link to="/health/vets">
+                  <Button size="compact">Browse Vets</Button>
+                </Link>
+              }
+            />
+          ) : (
+            <div className="space-y-4">
+              {savedVets.map((s) => (
+                <SavedVetCard key={s.id} saved={s} onUnsave={handleUnsave} />
               ))}
             </div>
           )

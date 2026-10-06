@@ -2,7 +2,7 @@ from rest_framework import serializers
 
 from listings.models import Listing
 from users.models import User
-from .models import Appointment, Prescription, VetSlot
+from .models import Appointment, Prescription, SavedVet, VetSlot
 
 
 class VetPublicSerializer(serializers.ModelSerializer):
@@ -11,16 +11,31 @@ class VetPublicSerializer(serializers.ModelSerializer):
 
     full_name = serializers.SerializerMethodField()
     trust_level = serializers.CharField(read_only=True)
+    is_saved = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = [
-            "id", "username", "full_name", "specialization", "consultation_fee",
+            "id", "full_name", "specialization", "consultation_fee",
             "location", "profile_picture", "rating_average", "rating_count", "trust_level",
+            "is_saved",
         ]
 
     def get_full_name(self, obj):
-        return obj.get_full_name() or obj.username
+        return obj.public_name
+
+    def get_is_saved(self, obj):
+        # Anonymous browsing is supported (spec: no login required to
+        # browse) — an anonymous request just never has anything saved.
+        request = self.context.get("request")
+        if not request or not request.user.is_authenticated:
+            return False
+        # _saved_vet_ids is set by the view as a single prefetched set, so
+        # this doesn't run one query per vet card in a list of 20 vets.
+        saved_ids = getattr(request, "_saved_vet_ids", None)
+        if saved_ids is not None:
+            return obj.id in saved_ids
+        return SavedVet.objects.filter(user=request.user, vet=obj).exists()
 
 
 class VetSlotSerializer(serializers.ModelSerializer):
@@ -31,10 +46,17 @@ class VetSlotSerializer(serializers.ModelSerializer):
 
 
 class PrescriptionSerializer(serializers.ModelSerializer):
+    # The PDF lives on private storage with no public URL — this only says
+    # whether one exists. The file itself is fetched from PrescriptionPdfView.
+    has_pdf = serializers.SerializerMethodField()
+
     class Meta:
         model = Prescription
-        fields = ["id", "diagnosis", "treatment", "recommendations", "pdf_file", "created_at"]
+        fields = ["id", "diagnosis", "treatment", "recommendations", "has_pdf", "created_at"]
         read_only_fields = fields
+
+    def get_has_pdf(self, obj):
+        return bool(obj.pdf_file)
 
 
 class AppointmentSerializer(serializers.ModelSerializer):
@@ -44,25 +66,31 @@ class AppointmentSerializer(serializers.ModelSerializer):
     prescription = PrescriptionSerializer(read_only=True)
     animal_type_display = serializers.CharField(source="get_animal_type_display", read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    # Private file, same treatment as PrescriptionSerializer.has_pdf — fetched
+    # from AppointmentSymptomImageView, never exposed as a URL.
+    has_symptom_image = serializers.SerializerMethodField()
 
     class Meta:
         model = Appointment
         fields = [
             "id", "patient", "patient_name", "vet", "vet_name", "slot_detail",
-            "listing", "animal_type", "animal_type_display", "reason", "symptom_image",
-            "status", "status_display", "consultation_fee", "payment_status",
+            "listing", "animal_type", "animal_type_display", "reason", "has_symptom_image",
+            "status", "status_display", "cancel_reason", "consultation_fee", "payment_status",
             "video_room_id", "prescription", "created_at", "updated_at",
         ]
         read_only_fields = [
-            "id", "patient", "vet", "slot_detail", "status", "consultation_fee",
+            "id", "patient", "vet", "slot_detail", "status", "cancel_reason", "consultation_fee",
             "payment_status", "video_room_id", "prescription", "created_at", "updated_at",
         ]
 
+    def get_has_symptom_image(self, obj):
+        return bool(obj.symptom_image)
+
     def get_patient_name(self, obj):
-        return obj.patient.get_full_name() or obj.patient.username
+        return obj.patient.public_name
 
     def get_vet_name(self, obj):
-        return obj.vet.get_full_name() or obj.vet.username
+        return obj.vet.public_name
 
 
 class AppointmentBookSerializer(serializers.Serializer):
@@ -81,3 +109,19 @@ class PrescriptionCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Prescription
         fields = ["diagnosis", "treatment", "recommendations"]
+
+
+class SavedVetSerializer(serializers.ModelSerializer):
+    """Read shape for GET /api/vet/saved/ — nests the full public vet
+    card so the frontend doesn't need a second round-trip per saved vet."""
+
+    vet = VetPublicSerializer(read_only=True)
+
+    class Meta:
+        model = SavedVet
+        fields = ["id", "vet", "created_at"]
+        read_only_fields = fields
+
+
+class SavedVetCreateSerializer(serializers.Serializer):
+    vet = serializers.PrimaryKeyRelatedField(queryset=User.objects.filter(role=User.Role.VET))

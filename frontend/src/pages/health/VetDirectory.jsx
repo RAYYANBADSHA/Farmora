@@ -8,17 +8,29 @@ import Button from "../../components/ui/Button";
 import EmptyState from "../../components/ui/EmptyState";
 import ErrorState from "../../components/ui/ErrorState";
 import { SkeletonBlock } from "../../components/ui/Skeleton";
+import SaveVetButton from "../../components/domain/SaveVetButton";
 import { formatCurrency } from "../../utils/formatCurrency";
+import { usePageTitle } from "../../hooks/usePageTitle";
+
+const SORT_OPTIONS = [
+  { value: "-rating_average", label: "Highest Rated" },
+  { value: "consultation_fee", label: "Lowest Fee" },
+  { value: "-consultation_fee", label: "Highest Fee" },
+];
 
 export default function VetDirectory() {
+  usePageTitle("Find a vet");
   const [vets, setVets] = useState([]);
   const [search, setSearch] = useState("");
+  const [ordering, setOrdering] = useState("-rating_average");
   const [status, setStatus] = useState("loading");
 
-  const load = (query = "") => {
+  const load = (query = "", sort = ordering) => {
     setStatus("loading");
+    const params = { ordering: sort };
+    if (query) params.search = query;
     client
-      .get("/vet/vets/", { params: query ? { search: query } : {} })
+      .get("/vet/vets/", { params })
       .then(({ data }) => {
         setVets(data.results ?? data);
         setStatus("ready");
@@ -30,7 +42,17 @@ export default function VetDirectory() {
 
   const handleSearch = (e) => {
     e.preventDefault();
-    load(search);
+    load(search, ordering);
+  };
+
+  const handleSortChange = (e) => {
+    const value = e.target.value;
+    setOrdering(value);
+    load(search, value);
+  };
+
+  const setVetSaved = (vetId, saved) => {
+    setVets((prev) => prev.map((v) => (v.id === vetId ? { ...v, is_saved: saved } : v)));
   };
 
   return (
@@ -45,16 +67,28 @@ export default function VetDirectory() {
           <p className="text-ink/60 mt-1">Browse verified vets. You can view profiles and availability without logging in.</p>
         </div>
 
-        <form onSubmit={handleSearch} className="flex gap-2 mb-8 max-w-md">
+        <form onSubmit={handleSearch} className="flex flex-wrap gap-2 mb-8">
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by specialization or location"
-            className="flex-1 border border-line bg-paper px-3 py-2 text-sm focus:outline-none focus:border-ink"
+            className="flex-1 min-w-[200px] max-w-md border border-line bg-paper px-3 py-2 text-sm focus:outline-none focus:border-ink"
           />
           <Button type="submit" variant="secondary" size="compact">
             Search
           </Button>
+          <select
+            value={ordering}
+            onChange={handleSortChange}
+            aria-label="Sort vets"
+            className="border border-line bg-paper px-3 py-2 text-sm focus:outline-none focus:border-ink"
+          >
+            {SORT_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                Sort: {opt.label}
+              </option>
+            ))}
+          </select>
         </form>
 
         {status === "loading" && (
@@ -80,7 +114,14 @@ export default function VetDirectory() {
             {vets.map((vet) => (
               <Panel key={vet.id} className="flex flex-col">
                 <div className="flex-1">
-                  <h2 className="font-display text-lg text-ink">Dr. {vet.full_name}</h2>
+                  <div className="flex items-start justify-between gap-2">
+                    <h2 className="font-display text-lg text-ink">Dr. {vet.full_name}</h2>
+                    <SaveVetButton
+                      vetId={vet.id}
+                      isSaved={vet.is_saved}
+                      onChange={(saved) => setVetSaved(vet.id, saved)}
+                    />
+                  </div>
                   <p className="text-sm text-ink/60 mt-1">{vet.specialization || "General livestock care"}</p>
                   <p className="text-xs text-ink/40 mt-1">{vet.location || "Location not specified"}</p>
                   <div className="flex items-center gap-3 mt-3 text-xs">

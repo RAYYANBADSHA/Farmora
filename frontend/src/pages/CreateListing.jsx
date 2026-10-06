@@ -3,15 +3,36 @@ import client from "../api/client";
 import { useAuth } from "../context/AuthContext";
 import Header from "../components/layout/Header";
 import ListingForm from "../components/domain/ListingForm";
+import { usePageTitle } from "../hooks/usePageTitle";
 
 export default function CreateListing() {
+  usePageTitle("List an animal");
   const { user } = useAuth();
   const navigate = useNavigate();
 
-  const handleSubmit = async (formData) => {
+  const handleSubmit = async (formData, primaryImage) => {
     const { data: listing } = await client.post("/listings/", formData, {
       headers: { "Content-Type": "multipart/form-data" },
     });
+
+    // Formally attach the disease check to the now-created listing, so
+    // health_status/health_confidence_score persist on the listing itself
+    // (the earlier check on image-select was a preview only — nothing
+    // was saved, since there was no listing to attach it to yet).
+    if (primaryImage) {
+      try {
+        const data = new FormData();
+        data.append("image", primaryImage);
+        data.append("listing", listing.id);
+        await client.post("/disease-detection/check/", data, {
+          headers: { "Content-Type": "multipart/form-data" },
+        });
+      } catch {
+        // Non-blocking — the listing itself was created successfully;
+        // the seller can re-run the check from the listing page later.
+      }
+    }
+
     navigate(`/listings/${listing.id}`);
   };
 

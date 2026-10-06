@@ -2,18 +2,16 @@ import { useEffect, useState } from "react";
 import client from "../../api/client";
 import Header from "../../components/layout/Header";
 import DashboardShell from "../../components/layout/DashboardShell";
+import { ADMIN_NAV } from "../../components/layout/adminNav";
 import Button from "../../components/ui/Button";
 import EmptyState from "../../components/ui/EmptyState";
 import ErrorState from "../../components/ui/ErrorState";
 import Badge from "../../components/ui/Badge";
+import { usePageTitle } from "../../hooks/usePageTitle";
 
-const NAV_ITEMS = [
-  { to: "/dashboard/admin", label: "Overview" },
-  { to: "/dashboard/admin/verification", label: "Verification Requests" },
-  { to: "/dashboard/admin/users", label: "Users" },
-];
 
 export default function VerificationRequests() {
+  usePageTitle("Admin · Verification");
   const [requests, setRequests] = useState([]);
   const [status, setStatus] = useState("loading");
   const [actioningKey, setActioningKey] = useState(null);
@@ -60,7 +58,7 @@ export default function VerificationRequests() {
   return (
     <div className="min-h-screen bg-paper">
       <Header />
-      <DashboardShell title="Admin Dashboard" items={NAV_ITEMS}>
+      <DashboardShell title="Admin Dashboard" items={ADMIN_NAV}>
         <h3 className="font-display text-xl text-ink mb-4">Verification Requests</h3>
 
         {status === "error" && <ErrorState onRetry={load} />}

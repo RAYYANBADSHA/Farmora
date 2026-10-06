@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import client from "../../api/client";
 import { useAuth } from "../../context/AuthContext";
@@ -9,6 +9,7 @@ import Button from "../../components/ui/Button";
 import FormField from "../../components/ui/FormField";
 import Alert from "../../components/ui/Alert";
 import { parseApiError } from "../../utils/parseApiError";
+import { usePageTitle } from "../../hooks/usePageTitle";
 
 const ANIMAL_TYPES = ["COW", "GOAT", "SHEEP", "CAMEL", "BUFFALO", "OTHER"];
 const PURPOSES = ["DAIRY", "MEAT", "BREEDING", "QURBANI"];
@@ -29,6 +30,7 @@ const RESULT_ROWS = [
 ];
 
 export default function DietAdvisor() {
+  usePageTitle("Diet advisor");
   const { user } = useAuth();
   const [form, setForm] = useState({
     animal_type: "COW",
@@ -41,6 +43,12 @@ export default function DietAdvisor() {
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [history, setHistory] = useState([]);
+
+  useEffect(() => {
+    if (!user) return;
+    client.get("/nutrition/history/").then(({ data }) => setHistory(data.results ?? data)).catch(() => {});
+  }, [user]);
 
   const update = (field) => (e) => setForm((f) => ({ ...f, [field]: e.target.value }));
 
@@ -51,6 +59,7 @@ export default function DietAdvisor() {
     try {
       const { data } = await client.post("/nutrition/calculate/", form);
       setResult(data);
+      if (data.id) setHistory((prev) => [data, ...prev]);
     } catch (err) {
       setError(parseApiError(err));
     } finally {
@@ -127,13 +136,6 @@ export default function DietAdvisor() {
               <Button type="submit" isLoading={submitting} className="w-full">
                 Calculate Feeding Plan
               </Button>
-
-              {!user && (
-                <p className="text-xs text-ink/40 text-center">
-                  Browsing is free. <Link to="/login" className="underline">Log in</Link> to have this plan saved
-                  to your history automatically.
-                </p>
-              )}
             </form>
           </Panel>
 
@@ -172,6 +174,30 @@ export default function DietAdvisor() {
             )}
           </div>
         </div>
+
+        {history.length > 0 && (
+          <div className="mt-12">
+            <h3 className="font-display text-xl text-ink mb-4">Recent Plans</h3>
+            <p className="text-xs text-ink/40 mb-2">Click any plan to see its full details above.</p>
+            <div className="border-t border-line">
+              {history.map((plan) => (
+                <button
+                  key={plan.id}
+                  onClick={() => {
+                    setResult(plan);
+                    window.scrollTo({ top: 0, behavior: "smooth" });
+                  }}
+                  className="w-full flex items-center justify-between gap-4 border-b border-line py-3 text-start hover:bg-paper-raised transition"
+                >
+                  <span className="text-sm text-ink">
+                    {plan.animal_type_display} · {plan.purpose_display}
+                  </span>
+                  <span className="text-xs text-ink/40 font-mono">{new Date(plan.created_at).toLocaleDateString()}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </PageContainer>
     </div>
   );

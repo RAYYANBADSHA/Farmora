@@ -13,7 +13,7 @@ class UserAdmin(BaseUserAdmin):
     fieldsets = BaseUserAdmin.fieldsets + (
         ("Farmora Profile", {
             "fields": (
-                "role", "phone_number", "phone_verified", "location", "profile_picture",
+                "role", "phone_number", "phone_verified", "email_verified", "location", "profile_picture",
                 "cnic_number", "cnic_verified", "cnic_document",
                 "pvmc_license_number", "pvmc_verified", "pvmc_document",
                 "specialization", "consultation_fee",

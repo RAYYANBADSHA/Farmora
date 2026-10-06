@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-const WS_BASE = import.meta.env.VITE_WS_URL || "ws://localhost:8000";
+import { WS_BASE } from "../api/client";
 const MAX_RECONNECT_DELAY_MS = 10000;
 const STABLE_CONNECTION_MS = 3000; // must stay open this long before we consider it "healthy" and reset backoff
 

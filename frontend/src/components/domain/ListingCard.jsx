@@ -2,13 +2,26 @@ import { Link } from "react-router-dom";
 import { formatCurrency } from "../../utils/formatCurrency";
 import HealthBadge from "./HealthBadge";
 import CountdownTimer from "./CountdownTimer";
+import { useI18n } from "../../i18n/context";
 import StarRating from "./StarRating";
-import Badge from "../ui/Badge";
+
+/** Shown on listings with a live paid promotion (payments.FeaturedPlacement). */
+export function FeaturedBadge() {
+  const { t } = useI18n();
+  return (
+    <span className="inline-block font-mono text-[11px] uppercase tracking-wide px-2 py-1 rounded-full bg-gold text-paper">
+      {t("card.featured")}
+    </span>
+  );
+}
 
 /**
  * The compact ledger-row listing pattern — dense, text-forward, used
  * wherever many rows need to be scanned fast (seller's own listings,
- * admin review queue, other internal dashboard contexts).
+ * admin review queue, other internal dashboard contexts). Unlike the
+ * public browse card below, this internal context still benefits from
+ * the extra detail (health, rating) since it's the seller/admin working
+ * through their own listings, not a buyer browsing.
  */
 export function ListingRow({ listing }) {
   return (
@@ -36,7 +49,7 @@ export function ListingRow({ listing }) {
           </p>
         )}
       </div>
-      <div className="text-right">
+      <div className="text-end">
         <p className="font-mono text-lg text-ink">{formatCurrency(listing.starting_price)}</p>
         {listing.listing_mode === "AUCTION" && listing.auction_deadline && (
           <p className="text-[11px] mt-0.5">
@@ -52,14 +65,16 @@ export function ListingRow({ listing }) {
 }
 
 /**
- * Photo-forward card — used on the public browse grid, where the animal's
- * photo is the primary decision input for a buyer, not secondary metadata.
- * The image leads at a real inspection size; price/health/countdown sit in
- * a compact info strip below it. Still evidence-first (mono figures, hairline
- * border, no shadow) — the photo earns its size because for livestock it
- * *is* the evidence, same as a mono price is evidence for a bid.
+ * Photo-forward card — used on the public browse grid. Deliberately pared
+ * down to just what a buyer needs to decide whether to open a listing at
+ * all: photo, name, price, location. Everything else (health status,
+ * seller rating/verification, price-range estimate, auction countdown) now
+ * lives on the listing detail page instead, in full, once they've actually
+ * clicked in — keeps the grid clean and fast to scan rather than cluttered
+ * with badges competing for attention.
  */
 export function ListingPhotoCard({ listing }) {
+  const { t } = useI18n();
   return (
     <Link
       to={`/listings/${listing.id}`}
@@ -70,49 +85,41 @@ export function ListingPhotoCard({ listing }) {
           <img
             src={listing.primary_image}
             alt={listing.title}
+            loading="lazy"
+            decoding="async"
             className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
           />
         ) : (
           <div className="w-full h-full flex items-center justify-center text-ink/30 font-mono text-xs uppercase tracking-widest">
-            No photo
+            {t("card.noPhoto")}
           </div>
         )}
-        <div className="absolute top-2 left-2">
+        <div className="absolute top-2 start-2 flex flex-wrap gap-1">
+          {listing.is_featured && <FeaturedBadge />}
           <HealthBadge status={listing.health_status} />
         </div>
-        {listing.listing_mode === "AUCTION" && listing.auction_deadline && (
-          <div className="absolute bottom-2 right-2 bg-ink/80 text-paper font-mono text-[10px] px-2 py-1">
-            <CountdownTimer deadline={listing.auction_deadline} endedLabel="Ended" />
-          </div>
-        )}
       </div>
 
-      <div className="p-4">
+      <div className="p-3 sm:p-4">
         <p className="font-display text-lg text-ink leading-snug truncate">{listing.title}</p>
-        <p className="text-sm text-ink/50 mt-0.5">
-          {listing.breed || listing.animal_type} · {listing.location}
+        <p className="text-sm text-ink/50 mt-0.5 truncate">
+          {[listing.city, listing.location].filter(Boolean).join(" · ")}
         </p>
-
-        <div className="flex items-center justify-between mt-3">
-          <div>
-            <p className="font-mono text-lg text-ink">{formatCurrency(listing.starting_price)}</p>
-            {listing.listing_mode === "AUCTION" && (
-              <p className="font-mono text-[10px] uppercase tracking-widest text-gold-dark">starting bid</p>
+        {listing.listing_mode === "AUCTION" ? (
+          <div className="mt-2">
+            <p className="font-mono text-[10px] uppercase tracking-widest text-ink/40">
+              {listing.current_bid ? t("card.currentBid") : t("card.startingBid")}
+            </p>
+            <p className="font-mono text-base sm:text-lg text-ink whitespace-nowrap">{formatCurrency(listing.current_bid ?? listing.starting_price)}</p>
+            {listing.auction_deadline && (
+              <p className="text-[11px] mt-0.5">
+                <CountdownTimer deadline={listing.auction_deadline} endedLabel="Ended" />
+              </p>
             )}
           </div>
-          {listing.seller_rating_count > 0 && (
-            <StarRating rating={Number(listing.seller_rating)} count={listing.seller_rating_count} />
-          )}
-        </div>
-
-        <div className="flex items-center gap-2 mt-3 pt-3 border-t border-line">
-          <span className="text-xs text-ink/60 truncate">Sold by {listing.seller_username}</span>
-          {listing.seller_cnic_verified && (
-            <Badge variant="positive" className="shrink-0">
-              Verified
-            </Badge>
-          )}
-        </div>
+        ) : (
+          <p className="font-mono text-base sm:text-lg text-ink mt-2 whitespace-nowrap">{formatCurrency(listing.starting_price)}</p>
+        )}
       </div>
     </Link>
   );

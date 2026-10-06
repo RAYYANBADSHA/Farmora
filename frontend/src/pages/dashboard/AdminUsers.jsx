@@ -1,16 +1,14 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import client from "../../api/client";
 import Header from "../../components/layout/Header";
 import DashboardShell from "../../components/layout/DashboardShell";
+import { ADMIN_NAV } from "../../components/layout/adminNav";
 import Button from "../../components/ui/Button";
 import ErrorState from "../../components/ui/ErrorState";
 import Badge from "../../components/ui/Badge";
+import { usePageTitle } from "../../hooks/usePageTitle";
 
-const NAV_ITEMS = [
-  { to: "/dashboard/admin", label: "Overview" },
-  { to: "/dashboard/admin/verification", label: "Verification Requests" },
-  { to: "/dashboard/admin/users", label: "Users" },
-];
 
 function StatusBadge({ user }) {
   if (!user.is_active) return <Badge variant="negative">Banned</Badge>;
@@ -19,6 +17,7 @@ function StatusBadge({ user }) {
 }
 
 export default function AdminUsers() {
+  usePageTitle("Admin · Users");
   const [users, setUsers] = useState([]);
   const [status, setStatus] = useState("loading");
   const [search, setSearch] = useState("");
@@ -63,7 +62,7 @@ export default function AdminUsers() {
   return (
     <div className="min-h-screen bg-paper">
       <Header />
-      <DashboardShell title="Admin Dashboard" items={NAV_ITEMS}>
+      <DashboardShell title="Admin Dashboard" items={ADMIN_NAV}>
         <h3 className="font-display text-xl text-ink mb-4">Users</h3>
 
         <div className="flex gap-2 mb-4">
@@ -95,7 +94,10 @@ export default function AdminUsers() {
               <div key={u.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-line py-3">
                 <div>
                   <p className="text-ink">
-                    {u.username} <Badge variant="neutral">{u.role}</Badge> <StatusBadge user={u} />
+                    <Link to={`/dashboard/admin/users/${u.id}`} className="font-medium hover:underline">
+                      {u.username}
+                    </Link>{" "}
+                    <Badge variant="neutral">{u.role}</Badge> <StatusBadge user={u} />
                   </p>
                   <p className="text-xs text-ink/40">{u.email} · {u.location || "—"}</p>
                 </div>

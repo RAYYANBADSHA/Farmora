@@ -1,0 +1,39 @@
+# Machine-learning stack (disease detection, price prediction, fraud
+# detection). Kept separate from requirements.txt so the Docker image can
+# install it in its own, rarely-changing layer — these packages are
+# gigabytes; a one-line web dependency change shouldn't re-download them.
+#
+# PyTorch comes from its CPU-only index: inference here never uses a GPU,
+# and the default PyPI wheel bundles ~2 GB of CUDA libraries for nothing.
+# The version is the same 2.4.1 (the +cpu build satisfies the pin).
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+# Disease detection module (disease_detection app)
+opencv-python-headless==4.13.0.92
+scikit-image==0.26.0
+scikit-learn==1.8.0
+joblib==1.5.3
+
+# Disease detection — torch CNN classifier (see classifier.py,
+# TorchDiseaseClassifier, and docs/DISEASE_MODEL_TRAINING.md). CPU-only
+# inference; no GPU/CUDA needed at runtime.
+#
+# IMPORTANT: must be >=2.3 — PyTorch added official numpy 2.x support in
+# 2.3 (https://github.com/pytorch/pytorch/releases/tag/v2.3.0). Versions
+# before that (e.g. 2.2.2, used during this model's training) were built
+# against numpy 1.x's C API and raise "RuntimeError: Numpy is not
+# available" the moment torch.from_numpy() is called against a numpy 2.x
+# array — which is exactly what opencv-python-headless/scikit-learn above
+# will pull in. This is caught by TorchDiseaseClassifier's own error
+# handling (so it fails to a safe INCONCLUSIVE/0% result rather than
+# crashing the request), which unfortunately looks identical to "the
+# model is unsure" rather than "the model errored" from the API response
+# alone — check `docker compose logs backend` for the actual traceback if
+# this pin is ever changed and predictions silently go back to always
+# being INCONCLUSIVE.
+torch==2.4.1
+
+# AI Price Prediction module (pricing app) — scikit-learn/joblib already
+# above; pandas is the one new dependency, used to build the training
+# DataFrame and shape single-listing feature rows for inference.
+pandas==2.3.3

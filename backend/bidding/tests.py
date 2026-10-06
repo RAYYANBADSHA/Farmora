@@ -7,6 +7,7 @@ from rest_framework.test import APIClient
 from listings.models import Listing
 from users.models import User
 from .models import Bid
+from users.testing import api_login
 
 
 class BidValidationTests(TestCase):
@@ -23,8 +24,7 @@ class BidValidationTests(TestCase):
         )
 
     def _auth_as(self, username):
-        r = self.client.post("/api/auth/login/", {"username": username, "password": "p12345678"}, format="json")
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+        api_login(self.client, username, "p12345678")
 
     def test_bid_below_starting_price_rejected(self):
         self._auth_as("bbuyer1")
@@ -43,11 +43,14 @@ class BidValidationTests(TestCase):
         r = self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "15000"}, format="json")
         self.assertEqual(r.status_code, 400)
 
+    # Updated when the published increment ladder landed (see proxy.py):
+    # clearing the current bid by one rupee is no longer a valid bid, so
+    # this now asserts the next increment is accepted rather than +1.
     def test_higher_bid_accepted_after_existing_bid(self):
         self._auth_as("bbuyer1")
         self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "15000"}, format="json")
         self._auth_as("bbuyer2")
-        r = self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "15001"}, format="json")
+        r = self.client.post(f"/api/listings/{self.listing.id}/bids/", {"amount": "15500"}, format="json")
         self.assertEqual(r.status_code, 201)
 
     def test_seller_cannot_bid_on_own_listing(self):
@@ -89,8 +92,7 @@ class AntiSnipingTests(TestCase):
         self.seller = User.objects.create_user(username="asseller", password="p12345678", role=User.Role.TRADER, cnic_number="1")
         self.buyer = User.objects.create_user(username="asbuyer", password="p12345678", role=User.Role.TRADER)
         self.client = APIClient()
-        r = self.client.post("/api/auth/login/", {"username": "asbuyer", "password": "p12345678"}, format="json")
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+        api_login(self.client, "asbuyer", "p12345678")
 
     def test_bid_within_final_window_extends_deadline(self):
         from django.utils import timezone
@@ -119,3 +121,31 @@ class AntiSnipingTests(TestCase):
         self.client.post(f"/api/listings/{listing.id}/bids/", {"amount": "2000"}, format="json")
         listing.refresh_from_db()
         self.assertEqual(listing.auction_deadline, far_off)
+
+
+class ClientIpTests(TestCase):
+    """The IP-velocity fraud rule is only as good as the IP it's fed."""
+
+    def _request(self, remote_addr, forwarded=None):
+        from django.test import RequestFactory
+
+        meta = {"REMOTE_ADDR": remote_addr}
+        if forwarded:
+            meta["HTTP_X_FORWARDED_FOR"] = forwarded
+        return RequestFactory().post("/", **meta)
+
+    def test_spoofed_forwarded_for_is_ignored_by_default(self):
+        from .serializers import _get_client_ip
+
+        request = self._request("203.0.113.9", forwarded="1.2.3.4")
+        self.assertEqual(_get_client_ip(request), "203.0.113.9")
+
+    def test_with_one_trusted_proxy_the_proxy_appended_entry_is_used(self):
+        from django.test import override_settings
+
+        from .serializers import _get_client_ip
+
+        # Client sent a fake "1.2.3.4"; our proxy appended the real peer.
+        request = self._request("10.0.0.2", forwarded="1.2.3.4, 198.51.100.7")
+        with override_settings(NUM_TRUSTED_PROXIES=1):
+            self.assertEqual(_get_client_ip(request), "198.51.100.7")

@@ -7,6 +7,7 @@ const CONFIG = {
   SOLD: { label: "Sold", variant: "positive" },
   CLOSED: { label: "Closed", variant: "neutral" },
   REJECTED: { label: "Rejected", variant: "negative" },
+  EXPIRED: { label: "Expired", variant: "neutral" },
 };
 
 export default function StatusBadge({ status }) {

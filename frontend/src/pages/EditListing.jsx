@@ -5,8 +5,10 @@ import Header from "../components/layout/Header";
 import ListingForm from "../components/domain/ListingForm";
 import ErrorState from "../components/ui/ErrorState";
 import Alert from "../components/ui/Alert";
+import { usePageTitle } from "../hooks/usePageTitle";
 
 export default function EditListing() {
+  usePageTitle("Edit listing");
   const { id } = useParams();
   const navigate = useNavigate();
   const [listing, setListing] = useState(null);

@@ -8,6 +8,8 @@ import FormField from "../components/ui/FormField";
 import Button from "../components/ui/Button";
 import Alert from "../components/ui/Alert";
 import Badge from "../components/ui/Badge";
+import { ChangePasswordPanel, DeleteAccountPanel, NotificationSettingsPanel, VetApplicationPanel } from "../components/domain/AccountPanels";
+import { usePageTitle } from "../hooks/usePageTitle";
 
 function VerificationStatus({ verified, hasDocument }) {
   if (verified) return <Badge variant="positive">Verified</Badge>;
@@ -16,10 +18,13 @@ function VerificationStatus({ verified, hasDocument }) {
 }
 
 export default function Profile() {
-  const { user } = useAuth();
+  usePageTitle("Your profile");
+  const { reloadProfile } = useAuth();
   const [profile, setProfile] = useState(null);
   const [status, setStatus] = useState("loading");
-  const [form, setForm] = useState({ phone_number: "", location: "", cnic_number: "" });
+  const [form, setForm] = useState({
+    display_name: "", phone_number: "", location: "", cnic_number: "", specialization: "", consultation_fee: "",
+  });
   const [profilePicture, setProfilePicture] = useState(null);
   const [cnicDocument, setCnicDocument] = useState(null);
   const [pvmcDocument, setPvmcDocument] = useState(null);
@@ -34,7 +39,14 @@ export default function Profile() {
       .get("/auth/profile/")
       .then(({ data }) => {
         setProfile(data);
-        setForm({ phone_number: data.phone_number || "", location: data.location || "", cnic_number: data.cnic_number || "" });
+        setForm({
+          display_name: data.display_name || "",
+          phone_number: data.phone_number || "",
+          location: data.location || "",
+          cnic_number: data.cnic_number || "",
+          specialization: data.specialization || "",
+          consultation_fee: data.consultation_fee || "",
+        });
         setStatus("ready");
       })
       .catch(() => setStatus("error"));
@@ -51,8 +63,13 @@ export default function Profile() {
     setSaving(true);
     try {
       const data = new FormData();
+      data.append("display_name", form.display_name);
       data.append("phone_number", form.phone_number);
       data.append("location", form.location);
+      if (profile.role === "VET") {
+        data.append("specialization", form.specialization);
+        if (form.consultation_fee !== "") data.append("consultation_fee", form.consultation_fee);
+      }
       if (profilePicture) data.append("profile_picture", profilePicture);
       const { data: updated } = await client.patch("/auth/profile/", data, {
         headers: { "Content-Type": "multipart/form-data" },
@@ -60,6 +77,7 @@ export default function Profile() {
       setProfile(updated);
       setProfilePicture(null);
       setSuccess("Profile updated.");
+      reloadProfile();
     } catch (err) {
       setError(parseApiError(err, "Could not update your profile."));
     } finally {
@@ -114,7 +132,7 @@ export default function Profile() {
         <div>
           <h1 className="font-display text-2xl text-ink">Your Profile</h1>
           <p className="text-sm text-ink/50">
-            {profile.username} · <span className="font-mono text-xs uppercase text-gold-dark">{profile.role}</span>
+            {profile.public_name} · <span className="font-mono text-xs uppercase text-gold-dark">{profile.role}</span>
           </p>
         </div>
 
@@ -124,9 +142,23 @@ export default function Profile() {
         <form onSubmit={saveProfile}>
           <Panel className="space-y-4">
             <h2 className="font-display text-lg text-ink">Contact Information</h2>
+            <FormField
+              label="Display Name"
+              name="display_name"
+              value={form.display_name}
+              onChange={handleChange}
+              maxLength={60}
+              hint="The name other people see on your listings, bids and messages. Leave blank to use your full name."
+            />
             <FormField label="Email" value={profile.email} disabled hint="Contact support to change your email." />
             <FormField label="Phone Number" name="phone_number" value={form.phone_number} onChange={handleChange} />
             <FormField label="Location" name="location" value={form.location} onChange={handleChange} />
+            {profile.role === "VET" && (
+              <>
+                <FormField label="Specialization" name="specialization" value={form.specialization} onChange={handleChange} />
+                <FormField label="Consultation Fee (PKR)" name="consultation_fee" type="number" min="0" value={form.consultation_fee} onChange={handleChange} />
+              </>
+            )}
             <div>
               <label className="block text-xs font-mono uppercase tracking-wide text-ink/60 mb-1">Profile Picture</label>
               <input
@@ -153,24 +185,28 @@ export default function Profile() {
                 ? "Your account shows a Verified badge on every listing and bid — buyers and sellers trust it more."
                 : "Optional, but recommended: add your CNIC and a document photo to earn the Verified badge shown next to your name."}
             </p>
-            <div className="flex gap-2 items-end">
-              <div className="flex-1">
-                <FormField
-                  label="CNIC Number"
-                  name="cnic_number"
-                  value={form.cnic_number}
-                  onChange={handleChange}
-                  hint="Format: XXXXX-XXXXXXX-X"
-                />
+            <div>
+              <div className="flex gap-2 items-end">
+                <div className="flex-1">
+                  <FormField
+                    label="CNIC Number"
+                    name="cnic_number"
+                    value={form.cnic_number}
+                    onChange={handleChange}
+                    className="h-10"
+                  />
+                </div>
+                <Button
+                  size="compact"
+                  className="h-10"
+                  isLoading={savingCnic}
+                  disabled={!form.cnic_number || form.cnic_number === profile.cnic_number}
+                  onClick={saveCnicNumber}
+                >
+                  Save
+                </Button>
               </div>
-              <Button
-                size="compact"
-                isLoading={savingCnic}
-                disabled={!form.cnic_number || form.cnic_number === profile.cnic_number}
-                onClick={saveCnicNumber}
-              >
-                Save
-              </Button>
+              <p className="text-ink/40 text-xs mt-1">Format: XXXXX-XXXXXXX-X</p>
             </div>
             <div>
               <input
@@ -223,6 +259,11 @@ export default function Profile() {
             </div>
           </Panel>
         )}
+
+        {profile.role === "TRADER" && <VetApplicationPanel onApplied={(updated) => { setProfile(updated); reloadProfile(); }} />}
+        <NotificationSettingsPanel />
+        <ChangePasswordPanel hasPassword={profile.has_password} />
+        <DeleteAccountPanel hasPassword={profile.has_password} />
       </div>
     </div>
   );

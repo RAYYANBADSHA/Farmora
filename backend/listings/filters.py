@@ -11,4 +11,7 @@ class ListingFilter(django_filters.FilterSet):
 
     class Meta:
         model = Listing
-        fields = ["animal_type", "purpose", "listing_mode", "status", "breed", "location", "price_min", "price_max"]
+        fields = [
+            "animal_type", "purpose", "listing_mode", "status", "breed", "city", "location",
+            "price_min", "price_max", "seller",
+        ]

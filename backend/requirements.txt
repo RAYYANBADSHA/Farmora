@@ -1,3 +1,8 @@
+# Everything the web app needs. The ML stack lives in requirements-ml.txt
+# and is pulled in by the line below, so `pip install -r requirements.txt`
+# still installs the whole backend.
+-r requirements-ml.txt
+
 asgiref==3.11.1
 attrs==26.1.0
 autobahn==26.6.2
@@ -25,7 +30,7 @@ pycparser==3.0
 PyJWT==2.13.0
 pyOpenSSL==26.3.0
 python-decouple==3.8
-redis==8.0.1
+redis==6.4.0  # capped by kombu (Celery)
 reportlab==4.4.4
 service-identity==26.1.0
 sqlparse==0.5.5
@@ -34,3 +39,17 @@ txaio==26.6.1
 typing_extensions==4.16.0
 ujson==5.13.0
 zope.interface==8.5
+requests==2.33.1
+
+# --- Production infrastructure ---
+# Background jobs and the scheduler (replaces the old `while sleep` loop).
+celery[redis]==5.6.3
+# Serves Django admin's CSS/JS in production without a separate server.
+whitenoise==6.12.0
+# Error tracking — active only when SENTRY_DSN is set.
+sentry-sdk==2.71.0
+# OpenAPI schema + interactive API docs at /api/docs/.
+drf-spectacular==0.30.0
+# S3 / Cloudflare R2 media storage — active only when AWS_STORAGE_BUCKET_NAME is set.
+django-storages[s3]==1.14.6
+boto3==1.43.108

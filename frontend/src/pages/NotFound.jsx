@@ -1,8 +1,10 @@
 import { Link } from "react-router-dom";
 import Header from "../components/layout/Header";
 import Button from "../components/ui/Button";
+import { usePageTitle } from "../hooks/usePageTitle";
 
 export default function NotFound() {
+  usePageTitle("Page not found");
   return (
     <div className="min-h-screen bg-paper">
       <Header />

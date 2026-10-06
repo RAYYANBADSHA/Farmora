@@ -11,15 +11,13 @@ class DietCalculateView(APIView):
     """
     POST /api/nutrition/calculate/
 
-    Open to everyone per the "anyone can browse/use the calculator, login
-    only required to save/book" rule — spec 6.9's standalone Health Center
-    entry point. Anonymous callers get a result with no `id` and nothing is
-    written to the DB. Authenticated callers get their plan saved
-    automatically (so it shows up in their history) unless they pass
-    save=false.
+    Requires login — product decision reversed the earlier "anyone can
+    browse/use the calculator, login only required to save" design.
+    Both this and Disease Check now gate the whole tool on having an
+    account, not just the history-saving part.
     """
 
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
         inputs = DietPlanInputSerializer(data=request.data)
@@ -34,7 +32,7 @@ class DietCalculateView(APIView):
             age_months=data["age_months"],
         )
 
-        should_save = request.user.is_authenticated and request.data.get("save", True) not in (False, "false", "0")
+        should_save = request.data.get("save", True) not in (False, "false", "0")
 
         if should_save:
             plan = DietPlan.objects.create(
@@ -50,7 +48,7 @@ class DietCalculateView(APIView):
             )
             return Response(DietPlanSerializer(plan).data, status=201)
 
-        # Anonymous / not-saved response: same shape, no `id`/`created_at`.
+        # save=false response: same shape, no `id`/`created_at`.
         payload = {
             "id": None,
             "source": DietPlan.Source.STANDALONE,

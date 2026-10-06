@@ -23,7 +23,7 @@ export default function ImageGallery({ images, alt }) {
               type="button"
               onClick={() => goTo(activeIndex - 1)}
               aria-label="Previous photo"
-              className="absolute left-2 top-1/2 -translate-y-1/2 bg-paper/90 hover:bg-paper text-ink w-8 h-8 flex items-center justify-center"
+              className="absolute start-2 top-1/2 -translate-y-1/2 bg-paper/90 hover:bg-paper text-ink w-8 h-8 flex items-center justify-center"
             >
               &larr;
             </button>
@@ -31,13 +31,13 @@ export default function ImageGallery({ images, alt }) {
               type="button"
               onClick={() => goTo(activeIndex + 1)}
               aria-label="Next photo"
-              className="absolute right-2 top-1/2 -translate-y-1/2 bg-paper/90 hover:bg-paper text-ink w-8 h-8 flex items-center justify-center"
+              className="absolute end-2 top-1/2 -translate-y-1/2 bg-paper/90 hover:bg-paper text-ink w-8 h-8 flex items-center justify-center"
             >
               &rarr;
             </button>
             {/* Image counter — per Baymard Institute's documented ecommerce
                 gallery guideline: always show current position + total. */}
-            <span className="absolute bottom-2 right-2 bg-ink/70 text-paper text-xs font-mono px-2 py-1">
+            <span className="absolute bottom-2 end-2 bg-ink/70 text-paper text-xs font-mono px-2 py-1">
               {activeIndex + 1} / {images.length}
             </span>
           </>

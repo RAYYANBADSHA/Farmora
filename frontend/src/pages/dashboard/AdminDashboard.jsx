@@ -3,19 +3,17 @@ import { Link } from "react-router-dom";
 import client from "../../api/client";
 import Header from "../../components/layout/Header";
 import DashboardShell from "../../components/layout/DashboardShell";
+import { ADMIN_NAV } from "../../components/layout/adminNav";
 import Button from "../../components/ui/Button";
 import EmptyState from "../../components/ui/EmptyState";
 import ErrorState from "../../components/ui/ErrorState";
 import { StatCardSkeleton } from "../../components/ui/Skeleton";
 import { formatCurrency } from "../../utils/formatCurrency";
+import { usePageTitle } from "../../hooks/usePageTitle";
 
-const NAV_ITEMS = [
-  { to: "/dashboard/admin", label: "Overview" },
-  { to: "/dashboard/admin/verification", label: "Verification Requests" },
-  { to: "/dashboard/admin/users", label: "Users" },
-];
 
 export default function AdminDashboard() {
+  usePageTitle("Admin");
   const [data, setData] = useState(null);
   const [status, setStatus] = useState("loading");
   const [actioningId, setActioningId] = useState(null);
@@ -34,9 +32,15 @@ export default function AdminDashboard() {
   useEffect(load, []);
 
   const moderate = async (id, action) => {
+    let reason = "";
+    if (action === "reject") {
+      // The seller sees this, so the listing can be fixed and resubmitted.
+      reason = window.prompt("Why is this listing being rejected? The seller will see this.") ?? "";
+      if (!reason.trim()) return;
+    }
     setActioningId(id);
     try {
-      await client.post(`/listings/${id}/moderate/`, { action });
+      await client.post(`/listings/${id}/moderate/`, { action, reason });
       setData((prev) => ({
         ...prev,
         pending_listings: prev.pending_listings.filter((l) => l.id !== id),
@@ -58,7 +62,7 @@ export default function AdminDashboard() {
   return (
     <div className="min-h-screen bg-paper">
       <Header />
-      <DashboardShell title="Admin Dashboard" items={NAV_ITEMS}>
+      <DashboardShell title="Admin Dashboard" items={ADMIN_NAV}>
         {status === "error" && <ErrorState onRetry={load} />}
 
         {status !== "error" && (

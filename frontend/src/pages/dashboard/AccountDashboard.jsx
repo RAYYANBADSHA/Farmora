@@ -9,6 +9,7 @@ import { StatCardSkeleton } from "../../components/ui/Skeleton";
 import StatusBadge from "../../components/domain/StatusBadge";
 import ReviewForm from "../../components/domain/ReviewForm";
 import { formatCurrency } from "../../utils/formatCurrency";
+import { usePageTitle } from "../../hooks/usePageTitle";
 
 function Stat({ label, value }) {
   return (
@@ -26,6 +27,7 @@ function Stat({ label, value }) {
  * only one side of a transaction.
  */
 export default function AccountDashboard() {
+  usePageTitle("My account");
   const [listings, setListings] = useState([]);
   const [listingsStatus, setListingsStatus] = useState("loading");
   const [bids, setBids] = useState([]);
@@ -74,9 +76,14 @@ export default function AccountDashboard() {
       <div className="max-w-6xl mx-auto px-6 py-8">
         <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
           <h1 className="font-display text-2xl text-ink">My Account</h1>
-          <Link to="/listings/new">
-            <Button size="compact">List an Animal</Button>
-          </Link>
+          <div className="flex items-center gap-4">
+            <Link to="/billing" className="text-sm text-ink/70 hover:text-ink">
+              Payments
+            </Link>
+            <Link to="/listings/new">
+              <Button size="compact">List an Animal</Button>
+            </Link>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-6 mb-10 pb-8 border-b border-line">
@@ -95,38 +102,43 @@ export default function AccountDashboard() {
 
         {pendingReviews.length > 0 && (
           <div className="mb-10">
-            <h3 className="font-display text-xl text-ink mb-4">Won Auctions — Leave a Review</h3>
+            <h3 className="font-display text-xl text-ink mb-4">Leave a Review</h3>
             <div className="border-t border-line">
-              {pendingReviews.map((p) => (
-                <div key={p.listing_id} className="border-b border-line py-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-ink">{p.listing_title}</p>
-                      <p className="text-xs text-ink/40">Sold by {p.seller_username}</p>
+              {pendingReviews.map((p) => {
+                const key = p.listing_id ?? p.appointment_id;
+                const who = { SELLER: "Sold by", BUYER: "Bought by", VET: "With Dr." }[p.reviewee_role];
+                return (
+                  <div key={key} className="border-b border-line py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="text-ink">{p.listing_title}</p>
+                        <p className="text-xs text-ink/40">
+                          {who} {p.counterpart_name}
+                        </p>
+                      </div>
+                      {reviewingId !== key && (
+                        <button
+                          type="button"
+                          onClick={() => setReviewingId(key)}
+                          className="text-forest text-sm font-medium"
+                        >
+                          Leave a Review
+                        </button>
+                      )}
                     </div>
-                    {reviewingId !== p.listing_id && (
-                      <Link
-                        onClick={(e) => {
-                          e.preventDefault();
-                          setReviewingId(p.listing_id);
+                    {reviewingId === key && (
+                      <ReviewForm
+                        listingId={p.listing_id}
+                        appointmentId={p.appointment_id}
+                        onSubmitted={() => {
+                          setPendingReviews((prev) => prev.filter((x) => (x.listing_id ?? x.appointment_id) !== key));
+                          setReviewingId(null);
                         }}
-                        className="text-forest text-sm font-medium"
-                      >
-                        Leave a Review
-                      </Link>
+                      />
                     )}
                   </div>
-                  {reviewingId === p.listing_id && (
-                    <ReviewForm
-                      listingId={p.listing_id}
-                      onSubmitted={() => {
-                        setPendingReviews((prev) => prev.filter((x) => x.listing_id !== p.listing_id));
-                        setReviewingId(null);
-                      }}
-                    />
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

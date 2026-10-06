@@ -50,11 +50,12 @@ class DietCalculateViewTests(APITestCase):
         payload.update(overrides)
         return payload
 
-    def test_anonymous_calculation_is_not_saved(self):
+    def test_calculate_requires_login(self):
+        # Product decision: the Diet Advisor now requires an account
+        # before it'll run at all, reversing the earlier "open to
+        # browse" design.
         response = self.client.post(reverse("nutrition:calculate"), self._payload(), format="json")
-        self.assertEqual(response.status_code, 200)
-        self.assertIsNone(response.data["id"])
-        self.assertEqual(DietPlan.objects.count(), 0)
+        self.assertEqual(response.status_code, 401)
 
     def test_authenticated_calculation_is_saved_by_default(self):
         self.client.force_authenticate(self.user)
@@ -79,7 +80,12 @@ class DietCalculateViewTests(APITestCase):
         self.client.force_authenticate(self.user)
         response = self.client.get(reverse("nutrition:history"))
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data), 0)
+        # The endpoint is paginated, so response.data is the page envelope
+        # ({count, next, previous, results}) and len() of it is 4 regardless
+        # of how many plans came back. The view filters correctly; the
+        # original assertion was reading the envelope, not the rows.
+        self.assertEqual(response.data["count"], 0)
+        self.assertEqual(response.data["results"], [])
 
 
 class ListingAutoTriggerTests(APITestCase):

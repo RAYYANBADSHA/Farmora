@@ -22,7 +22,7 @@ function StarPicker({ value, onChange }) {
 }
 
 /** onSubmitted() is called after a successful review, so the parent can remove this item from its "pending" list. */
-export default function ReviewForm({ listingId, onSubmitted }) {
+export default function ReviewForm({ listingId, appointmentId, onSubmitted }) {
   const [rating, setRating] = useState(0);
   const [comment, setComment] = useState("");
   const [error, setError] = useState(null);
@@ -37,7 +37,11 @@ export default function ReviewForm({ listingId, onSubmitted }) {
     setError(null);
     setSubmitting(true);
     try {
-      await client.post("/reviews/", { listing: listingId, rating, comment });
+      await client.post("/reviews/", {
+        ...(appointmentId ? { appointment: appointmentId } : { listing: listingId }),
+        rating,
+        comment,
+      });
       onSubmitted();
     } catch (err) {
       setError(parseApiError(err, "Could not submit review."));

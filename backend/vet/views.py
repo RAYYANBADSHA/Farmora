@@ -1,3 +1,7 @@
+from datetime import timedelta
+
+from django.db import transaction
+from django.http import FileResponse, Http404
 from django.utils import timezone
 from rest_framework import generics, permissions, filters
 from rest_framework.exceptions import PermissionDenied, ValidationError
@@ -9,17 +13,24 @@ from django_filters.rest_framework import DjangoFilterBackend
 from notifications.models import Notification
 from notifications.services import notify
 from users.models import User
-from .models import Appointment, Prescription, VetSlot
+from .models import Appointment, Prescription, SavedVet, VetSlot
 from .pdf import render_prescription_pdf
 from .serializers import (
     AppointmentBookSerializer,
     AppointmentSerializer,
     PrescriptionCreateSerializer,
     PrescriptionSerializer,
+    SavedVetCreateSerializer,
+    SavedVetSerializer,
     VetPublicSerializer,
     VetSlotSerializer,
 )
-from .video import get_video_provider
+from .video import VideoProviderError, get_video_provider
+from payments.services import request_consultation_refund
+
+# Patients get their fee back if they cancel at least this long before the
+# consultation starts (vets cancelling always refunds).
+REFUND_NOTICE = timedelta(hours=2)
 
 
 class IsVerifiedVet(permissions.BasePermission):
@@ -43,9 +54,23 @@ class VetListView(generics.ListAPIView):
     ordering_fields = ["consultation_fee", "rating_average"]
 
     def get_queryset(self):
+        # Default to best-rated first rather than undefined DB order — also
+        # resolves Django's UnorderedObjectListWarning under pagination.
         return User.objects.filter(
             role=User.Role.VET, pvmc_verified=True, is_active=True, is_suspended=False
-        )
+        ).order_by("-rating_average", "-rating_count")
+
+    def list(self, request, *args, **kwargs):
+        self._attach_saved_ids(request)
+        return super().list(request, *args, **kwargs)
+
+    def _attach_saved_ids(self, request):
+        # One query for the whole page of results instead of one per vet
+        # card — see VetPublicSerializer.get_is_saved.
+        if request.user.is_authenticated:
+            request._saved_vet_ids = set(
+                SavedVet.objects.filter(user=request.user).values_list("vet_id", flat=True)
+            )
 
 
 class VetDetailView(generics.RetrieveAPIView):
@@ -140,7 +165,7 @@ class AppointmentBookView(APIView):
         notify(
             user=slot.vet,
             notification_type=Notification.Type.VET_BOOKING,
-            message=f"New consultation request from {request.user.username} for {slot.date} {slot.start_time}.",
+            message=f"New consultation request from {request.user.public_name} for {slot.date} {slot.start_time}.",
         )
 
         return Response(AppointmentSerializer(appointment).data, status=201)
@@ -212,12 +237,16 @@ class AppointmentActionView(APIView):
             if appointment.status != Appointment.Status.PENDING:
                 raise ValidationError({"action": "Only a pending appointment can be confirmed."})
             appointment.status = Appointment.Status.CONFIRMED
-            room = get_video_provider().create_room(appointment)
-            appointment.video_room_id = room["room_id"]
+            # A video-service hiccup must not block confirming — the room is
+            # (re)created on first join instead (see VideoRoomView).
+            try:
+                appointment.video_room_id = get_video_provider().create_room(appointment)["room_id"]
+            except VideoProviderError:
+                appointment.video_room_id = ""
             appointment.save(update_fields=["status", "video_room_id"])
             notify(
                 user=appointment.patient, notification_type=Notification.Type.VET_BOOKING,
-                message=f"Dr. {appointment.vet.username} confirmed your consultation for {appointment.slot.date}.",
+                message=f"Dr. {appointment.vet.public_name} confirmed your consultation for {appointment.slot.date}.",
             )
 
         elif action == "cancel":
@@ -225,15 +254,39 @@ class AppointmentActionView(APIView):
                 raise PermissionDenied()
             if appointment.status not in (Appointment.Status.PENDING, Appointment.Status.CONFIRMED):
                 raise ValidationError({"action": "This appointment can no longer be cancelled."})
-            appointment.status = Appointment.Status.CANCELLED
-            appointment.save(update_fields=["status"])
-            appointment.slot.is_booked = False
-            appointment.slot.save(update_fields=["is_booked"])
+            was_pending = appointment.status == Appointment.Status.PENDING
+            reason = (request.data.get("reason") or "").strip()[:500]
+            with transaction.atomic():
+                appointment.status = Appointment.Status.CANCELLED
+                appointment.cancel_reason = reason
+                appointment.save(update_fields=["status", "cancel_reason"])
+                appointment.slot.is_booked = False
+                appointment.slot.save(update_fields=["is_booked"])
+
+                # Refund policy: always when the vet cancels; when the
+                # patient cancels, only with at least REFUND_NOTICE to spare
+                # — a last-minute no-show still cost the vet that slot.
+                refund_note = ""
+                if appointment.payment_status == Appointment.PaymentStatus.PAID:
+                    in_time = appointment.starts_at - timezone.now() >= REFUND_NOTICE
+                    if is_vet or in_time:
+                        request_consultation_refund(appointment, f"Cancelled by {'vet' if is_vet else 'patient'}")
+                        refund_note = " The consultation fee will be refunded."
+                    else:
+                        refund_note = " Cancelled less than 2 hours before the start, so the fee isn't refunded."
+
             other_party = appointment.vet if is_patient else appointment.patient
+            verb = "declined" if (is_vet and was_pending) else "cancelled"
+            base_message = f"The consultation on {appointment.slot.date} was {verb} by {request.user.public_name}."
             notify(
                 user=other_party, notification_type=Notification.Type.VET_BOOKING,
-                message=f"The consultation on {appointment.slot.date} was cancelled by {request.user.username}.",
+                message=(f"{base_message} Reason: {reason}" if reason else base_message)[:255],
             )
+            if refund_note and is_patient:
+                notify(
+                    user=appointment.patient, notification_type=Notification.Type.VET_BOOKING,
+                    message=f"Your consultation on {appointment.slot.date} is cancelled.{refund_note}"[:255],
+                )
 
         elif action == "complete":
             if not is_vet:
@@ -244,7 +297,7 @@ class AppointmentActionView(APIView):
             appointment.save(update_fields=["status"])
             notify(
                 user=appointment.patient, notification_type=Notification.Type.VET_BOOKING,
-                message=f"Your consultation with Dr. {appointment.vet.username} is complete. Check for a prescription.",
+                message=f"Your consultation with Dr. {appointment.vet.public_name} is complete. Check for a prescription.",
             )
 
         else:
@@ -253,33 +306,56 @@ class AppointmentActionView(APIView):
         return Response(AppointmentSerializer(appointment).data)
 
 
+# Payment: consultation fees are paid through the payments app
+# (POST /api/payments/consultation/checkout/). Appointment.payment_status
+# only flips to PAID from the gateway's signed callback, in
+# payments.services.settle_payment — there is deliberately no endpoint
+# here that marks an appointment paid.
+
+
 # ---------------------------------------------------------------------------
-# Payment (mock — real gateway lands with the Payment Integration module)
+# Private medical files — served only to the appointment's two participants
 # ---------------------------------------------------------------------------
 
-class MockPaymentView(APIView):
-    """
-    POST /api/vet/appointments/<id>/pay/
+def _participant_appointment(request, pk):
+    """404 (not 403) for anyone who isn't the patient or the vet, so the
+    endpoint doesn't confirm whether an appointment id exists."""
+    from django.db.models import Q
+    return generics.get_object_or_404(
+        Appointment, Q(patient=request.user) | Q(vet=request.user), pk=pk,
+    )
 
-    Stands in for JazzCash/EasyPaisa (spec 6.15: "Handle veterinary
-    consultation fee payments through the same gateway integration") until
-    that module is built. Marks the appointment paid immediately — no real
-    money moves. Swap this view's internals for a real gateway call later;
-    the Appointment.payment_status field and everything downstream of it
-    (video access gating) doesn't need to change.
-    """
+
+class PrescriptionPdfView(APIView):
+    """GET /api/vet/appointments/<id>/prescription/pdf/"""
 
     permission_classes = [permissions.IsAuthenticated]
 
-    def post(self, request, pk):
-        appointment = generics.get_object_or_404(Appointment, pk=pk, patient=request.user)
-        if appointment.payment_status == Appointment.PaymentStatus.PAID:
-            return Response(AppointmentSerializer(appointment).data)
-        if appointment.status == Appointment.Status.CANCELLED:
-            raise ValidationError({"detail": "Can't pay for a cancelled appointment."})
-        appointment.payment_status = Appointment.PaymentStatus.PAID
-        appointment.save(update_fields=["payment_status"])
-        return Response(AppointmentSerializer(appointment).data)
+    def get(self, request, pk):
+        appointment = _participant_appointment(request, pk)
+        prescription = getattr(appointment, "prescription", None)
+        if prescription is None or not prescription.pdf_file:
+            raise Http404
+        return FileResponse(
+            prescription.pdf_file.open("rb"),
+            filename=prescription.pdf_file.name.split("/")[-1],
+            content_type="application/pdf",
+        )
+
+
+class AppointmentSymptomImageView(APIView):
+    """GET /api/vet/appointments/<id>/symptom-image/"""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, pk):
+        appointment = _participant_appointment(request, pk)
+        if not appointment.symptom_image:
+            raise Http404
+        return FileResponse(
+            appointment.symptom_image.open("rb"),
+            filename=appointment.symptom_image.name.split("/")[-1],
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -301,7 +377,17 @@ class VideoRoomView(APIView):
             raise ValidationError({"detail": "This consultation isn't confirmed yet."})
         if appointment.payment_status != Appointment.PaymentStatus.PAID:
             raise ValidationError({"detail": "Payment is required before joining the consultation."})
-        return Response(get_video_provider().get_join_token(appointment, request.user))
+        provider = get_video_provider()
+        try:
+            if not provider.owns_room(appointment.video_room_id):
+                appointment.video_room_id = provider.create_room(appointment)["room_id"]
+                appointment.save(update_fields=["video_room_id"])
+            return Response(provider.get_join_token(appointment, request.user))
+        except VideoProviderError:
+            return Response(
+                {"detail": "The video service isn't responding right now. Please try again in a minute."},
+                status=503,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -331,7 +417,42 @@ class PrescriptionCreateView(APIView):
 
         notify(
             user=appointment.patient, notification_type=Notification.Type.VET_BOOKING,
-            message=f"Dr. {request.user.username} issued a prescription. Download it from your appointment.",
+            message=f"Dr. {request.user.public_name} issued a prescription. Download it from your appointment.",
         )
 
         return Response(PrescriptionSerializer(prescription).data, status=201)
+
+
+# ---------------------------------------------------------------------------
+# Saved vets — "save for later" bookmark, see SavedVet model docstring.
+# ---------------------------------------------------------------------------
+
+class SavedVetListView(generics.ListCreateAPIView):
+    """GET /api/vet/saved/ — my saved vets.
+    POST /api/vet/saved/ {"vet": <id>} — save one."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return SavedVet.objects.filter(user=self.request.user).select_related("vet")
+
+    def get_serializer_class(self):
+        return SavedVetCreateSerializer if self.request.method == "POST" else SavedVetSerializer
+
+    def create(self, request, *args, **kwargs):
+        serializer = SavedVetCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        saved, _ = SavedVet.objects.get_or_create(user=request.user, vet=serializer.validated_data["vet"])
+        return Response(SavedVetSerializer(saved).data, status=201)
+
+
+class SavedVetDeleteView(APIView):
+    """DELETE /api/vet/saved/<vet_id>/ — unsave, keyed by vet id (not the
+    SavedVet row's own id) since the frontend only ever knows which vet
+    it's toggling, not the join row underneath it."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def delete(self, request, vet_id):
+        SavedVet.objects.filter(user=request.user, vet_id=vet_id).delete()
+        return Response(status=204)

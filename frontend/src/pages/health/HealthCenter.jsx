@@ -5,6 +5,7 @@ import PageContainer from "../../components/layout/PageContainer";
 import Panel from "../../components/ui/Panel";
 import Button from "../../components/ui/Button";
 import Badge from "../../components/ui/Badge";
+import { usePageTitle } from "../../hooks/usePageTitle";
 
 const TOOLS = [
   {
@@ -12,8 +13,8 @@ const TOOLS = [
     title: "Check Animal Health",
     description:
       "Upload a photo of your animal for a preliminary Lumpy Skin Disease (LSD) and Foot-and-Mouth Disease (FMD) screening.",
-    cta: "Coming Soon",
-    disabled: true,
+    cta: "Check a Photo",
+    disabled: false,
   },
   {
     to: "/health/diet-advisor",
@@ -34,6 +35,7 @@ const TOOLS = [
 ];
 
 export default function HealthCenter() {
+  usePageTitle("Health Center");
   const { user } = useAuth();
   return (
     <div className="min-h-screen bg-paper">
@@ -44,8 +46,8 @@ export default function HealthCenter() {
             <span className="font-mono text-[11px] uppercase tracking-widest text-gold-dark">Livestock Health Center</span>
             <h1 className="font-display text-3xl text-ink mt-2">Health tools for every animal owner</h1>
             <p className="text-ink/60 mt-2 max-w-2xl">
-              These tools are open to browse for anyone. You'll only be asked to log in when you book an
-              appointment or want your results saved to your history — whether or not you're selling on Farmora.
+              Log in to use the Diet Advisor and Disease Check tools and keep a saved history — whether
+              or not you're selling on Farmora. Browsing vets doesn't require an account.
             </p>
           </div>
           {user && (

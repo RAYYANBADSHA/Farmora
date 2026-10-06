@@ -10,8 +10,11 @@ import FormField from "../../components/ui/FormField";
 import Alert from "../../components/ui/Alert";
 import ErrorState from "../../components/ui/ErrorState";
 import EmptyState from "../../components/ui/EmptyState";
+import SaveVetButton from "../../components/domain/SaveVetButton";
+import ReviewItem from "../../components/domain/ReviewItem";
 import { formatCurrency } from "../../utils/formatCurrency";
 import { parseApiError } from "../../utils/parseApiError";
+import { usePageTitle } from "../../hooks/usePageTitle";
 
 const ANIMAL_TYPES = ["", "COW", "GOAT", "SHEEP", "CAMEL", "BUFFALO", "OTHER"];
 
@@ -28,6 +31,8 @@ export default function VetProfile() {
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  usePageTitle(vet ? `Dr. ${vet.full_name}` : null);
+
   const load = () => {
     setStatus("loading");
     Promise.all([client.get(`/vet/vets/${id}/`), client.get(`/vet/vets/${id}/slots/`)])
@@ -41,10 +46,18 @@ export default function VetProfile() {
 
   useEffect(load, [id]);
 
+  const [reviews, setReviews] = useState([]);
+  useEffect(() => {
+    client
+      .get(`/reviews/seller/${id}/`, { params: { role: "VET" } })
+      .then(({ data }) => setReviews(data.results ?? data))
+      .catch(() => setReviews([]));
+  }, [id]);
+
   const handleBook = async (e) => {
     e.preventDefault();
     if (!user) {
-      navigate("/login", { state: { from: `/health/vets/${id}` } });
+      navigate(`/login?next=${encodeURIComponent(`/health/vets/${id}`)}`);
       return;
     }
     setError("");
@@ -89,7 +102,15 @@ export default function VetProfile() {
         </Link>
 
         <div className="mt-4 mb-8">
-          <h1 className="font-display text-3xl text-ink">Dr. {vet.full_name}</h1>
+          <div className="flex items-start justify-between gap-2">
+            <h1 className="font-display text-3xl text-ink">Dr. {vet.full_name}</h1>
+            <SaveVetButton
+              vetId={vet.id}
+              isSaved={vet.is_saved}
+              onChange={(saved) => setVet((v) => ({ ...v, is_saved: saved }))}
+              className="text-2xl"
+            />
+          </div>
           <p className="text-ink/60 mt-1">{vet.specialization || "General livestock care"}</p>
           <div className="flex items-center gap-4 mt-2 text-sm font-mono text-ink/70">
             <span>★ {Number(vet.rating_average).toFixed(1)} ({vet.rating_count} reviews)</span>
@@ -179,6 +200,17 @@ export default function VetProfile() {
             </Panel>
           </div>
         </div>
+
+        {reviews.length > 0 && (
+          <section className="mt-10 max-w-3xl">
+            <h2 className="font-display text-xl text-ink mb-3">What farmers say</h2>
+            <div className="space-y-3">
+              {reviews.map((r) => (
+                <ReviewItem key={r.id} review={r} />
+              ))}
+            </div>
+          </section>
+        )}
       </PageContainer>
     </div>
   );

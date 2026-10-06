@@ -4,6 +4,7 @@ from rest_framework.test import APIClient
 
 from users.models import User
 from .models import Notification
+from users.testing import api_login
 
 
 class NotificationTests(TestCase):
@@ -11,8 +12,7 @@ class NotificationTests(TestCase):
         cache.clear()  # reset throttle counters between tests — otherwise the login rate limit (correctly working) blocks tests after ~10 logins in one run
         self.client = APIClient()
         self.user = User.objects.create_user(username="nuser", password="p12345678", role=User.Role.TRADER)
-        r = self.client.post("/api/auth/login/", {"username": "nuser", "password": "p12345678"}, format="json")
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+        api_login(self.client, "nuser", "p12345678")
 
     def test_mark_all_read(self):
         for i in range(5):

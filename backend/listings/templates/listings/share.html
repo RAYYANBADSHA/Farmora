@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{ title }} · Farmora</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="{{ description }}">
+  <meta property="og:site_name" content="Farmora">
+  <meta property="og:type" content="product">
+  <meta property="og:title" content="{{ title }}">
+  <meta property="og:description" content="{{ description }}">
+  <meta property="og:url" content="{{ target }}">
+  {% if image_url %}<meta property="og:image" content="{{ image_url }}">
+  <meta name="twitter:card" content="summary_large_image">{% endif %}
+  <link rel="canonical" href="{{ target }}">
+  <meta http-equiv="refresh" content="0; url={{ target }}">
+</head>
+<body>
+  <p><a href="{{ target }}">{{ title }} — open on Farmora</a></p>
+  <script>window.location.replace("{{ target|escapejs }}");</script>
+</body>
+</html>

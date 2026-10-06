@@ -1,0 +1,63 @@
+{
+  "classes": [
+    "healthy",
+    "lsd",
+    "fmd"
+  ],
+  "resolution": 160,
+  "architecture": "mobilenetv2_w1 (pytorchcv, ImageNet-pretrained backbone, fine-tuned stage5+final_block+head)",
+  "pretrained_weights": "mobilenetv2_w1-0887-13a021bc.pth (sha1 verified against pytorchcv official checksum)",
+  "dataset": {
+    "total_after_dedup": 6457,
+    "train": 4521,
+    "val": 968,
+    "test": 968
+  },
+  "test_set_results": {
+    "accuracy": 0.9535123966942148,
+    "macro_f1": 0.9509791642310171,
+    "confusion_matrix": [
+      [
+        407,
+        11,
+        8
+      ],
+      [
+        18,
+        386,
+        4
+      ],
+      [
+        2,
+        2,
+        130
+      ]
+    ],
+    "per_class": {
+      "healthy": {
+        "precision": 0.9531615925058547,
+        "recall": 0.9553990610328639,
+        "f1": 0.9542790152403282,
+        "support": 426
+      },
+      "lsd": {
+        "precision": 0.9674185463659147,
+        "recall": 0.946078431372549,
+        "f1": 0.956629491945477,
+        "support": 408
+      },
+      "fmd": {
+        "precision": 0.9154929577464789,
+        "recall": 0.9701492537313433,
+        "f1": 0.9420289855072463,
+        "support": 134
+      }
+    }
+  },
+  "confidence_threshold": 0.7,
+  "threshold_calibration_note": "Selected on validation set only (not test) to avoid leakage. Predictions below this confidence are labeled 'Needs Review' rather than a disease class.",
+  "test_set_with_threshold": {
+    "coverage": 0.9462809917355371,
+    "accuracy_on_confident_predictions": 0.9705240174672489
+  }
+}

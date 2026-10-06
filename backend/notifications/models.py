@@ -12,11 +12,17 @@ class Notification(models.Model):
         NEW_MESSAGE = "NEW_MESSAGE", "New message"
         VET_BOOKING = "VET_BOOKING", "Vet consultation update"
         FRAUD_ALERT = "FRAUD_ALERT", "Fraud alert"
+        PAYMENT_RECEIVED = "PAYMENT_RECEIVED", "Payment received"
+        LISTING_FEATURED = "LISTING_FEATURED", "Listing featured"
         VERIFICATION_APPROVED = "VERIFICATION_APPROVED", "Verification approved"
         VERIFICATION_REJECTED = "VERIFICATION_REJECTED", "Verification rejected"
         ACCOUNT_SUSPENDED = "ACCOUNT_SUSPENDED", "Account suspended"
         ACCOUNT_BANNED = "ACCOUNT_BANNED", "Account banned"
         ACCOUNT_REINSTATED = "ACCOUNT_REINSTATED", "Account reinstated"
+        LISTING_APPROVED = "LISTING_APPROVED", "Listing approved"
+        LISTING_REJECTED = "LISTING_REJECTED", "Listing rejected"
+        LISTING_EXPIRING = "LISTING_EXPIRING", "Listing expiring"
+        LISTING_SOLD_TO_YOU = "LISTING_SOLD_TO_YOU", "Listing marked sold to you"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notifications")
@@ -35,3 +41,48 @@ class Notification(models.Model):
 
     def __str__(self):
         return f"[{self.notification_type}] {self.user.username}: {self.message}"
+
+
+class NotificationPreference(models.Model):
+    """
+    Which notification emails a user wants. In-app notifications are always
+    created; these only control the email copy. Account and security emails
+    (verification, suspension, payments, refunds) can't be turned off — a
+    user must hear about those.
+    """
+
+    class Category(models.TextChoices):
+        BIDDING = "bidding", "Auctions and bids"
+        MESSAGES = "messages", "New messages"
+        LISTINGS = "listings", "Your listings"
+        VET = "vet", "Vet consultations"
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notification_preference")
+    email_bidding = models.BooleanField(default=True)
+    email_messages = models.BooleanField(default=True)
+    email_listings = models.BooleanField(default=True)
+    email_vet = models.BooleanField(default=True)
+
+    # Chat emails are batched: at most one per MESSAGE_EMAIL_INTERVAL, so a
+    # back-and-forth conversation doesn't become twenty emails.
+    last_message_email_at = models.DateTimeField(null=True, blank=True)
+
+    def wants(self, category):
+        return getattr(self, f"email_{category}", True)
+
+
+# Which preference governs each notification type's email. Types missing
+# here are account/security/payment emails and always sent.
+EMAIL_CATEGORY = {
+    Notification.Type.OUTBID: NotificationPreference.Category.BIDDING,
+    Notification.Type.AUCTION_WON: NotificationPreference.Category.BIDDING,
+    Notification.Type.AUCTION_ENDED_NO_WINNER: NotificationPreference.Category.BIDDING,
+    Notification.Type.AUCTION_SOLD: NotificationPreference.Category.BIDDING,
+    Notification.Type.NEW_MESSAGE: NotificationPreference.Category.MESSAGES,
+    Notification.Type.LISTING_FEATURED: NotificationPreference.Category.LISTINGS,
+    Notification.Type.LISTING_APPROVED: NotificationPreference.Category.LISTINGS,
+    Notification.Type.LISTING_REJECTED: NotificationPreference.Category.LISTINGS,
+    Notification.Type.LISTING_EXPIRING: NotificationPreference.Category.LISTINGS,
+    Notification.Type.LISTING_SOLD_TO_YOU: NotificationPreference.Category.LISTINGS,
+    Notification.Type.VET_BOOKING: NotificationPreference.Category.VET,
+}

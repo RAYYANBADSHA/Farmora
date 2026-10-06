@@ -5,6 +5,7 @@ from rest_framework.test import APIClient
 from listings.models import Listing
 from users.models import User
 from .models import Conversation, Message
+from users.testing import api_login
 
 
 class MessagingTests(TestCase):
@@ -20,8 +21,7 @@ class MessagingTests(TestCase):
         )
 
     def _auth_as(self, username):
-        r = self.client.post("/api/auth/login/", {"username": username, "password": "p12345678"}, format="json")
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+        api_login(self.client, username, "p12345678")
 
     def test_buyer_starts_conversation(self):
         self._auth_as("mbuyer")

@@ -5,6 +5,7 @@ from rest_framework.test import APIClient
 from listings.models import Listing
 from users.models import User
 from .models import Review
+from users.testing import api_login
 
 
 class ReviewGateTests(TestCase):
@@ -26,8 +27,7 @@ class ReviewGateTests(TestCase):
         )
 
     def _auth_as(self, username):
-        r = self.client.post("/api/auth/login/", {"username": username, "password": "p12345678"}, format="json")
-        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {r.json()['access']}")
+        api_login(self.client, username, "p12345678")
 
     def test_winner_can_review_sold_listing(self):
         self._auth_as("rwinner")

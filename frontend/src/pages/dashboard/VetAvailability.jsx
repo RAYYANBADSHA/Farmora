@@ -9,6 +9,7 @@ import EmptyState from "../../components/ui/EmptyState";
 import ErrorState from "../../components/ui/ErrorState";
 import Badge from "../../components/ui/Badge";
 import { parseApiError } from "../../utils/parseApiError";
+import { usePageTitle } from "../../hooks/usePageTitle";
 
 const NAV_ITEMS = [
   { to: "/dashboard/vet", label: "Consultation Queue" },
@@ -16,6 +17,7 @@ const NAV_ITEMS = [
 ];
 
 export default function VetAvailability() {
+  usePageTitle("Your availability");
   const [slots, setSlots] = useState([]);
   const [status, setStatus] = useState("loading");
   const [form, setForm] = useState({ date: "", start_time: "", end_time: "" });

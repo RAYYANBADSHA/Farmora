@@ -8,6 +8,6 @@ export function parseApiError(err, fallback = "Something went wrong. Please try 
   const data = err?.response?.data;
   if (!data) return fallback;
   if (typeof data === "string") return data;
-  if (data.detail) return data.detail;
+  if (data.detail) return Array.isArray(data.detail) ? data.detail.join(" ") : data.detail;
   return Object.values(data).flat().join(" ") || fallback;
 }

@@ -15,7 +15,7 @@ const TEXT_VARIANTS = {
 /** Alert — for standing conditions, not transient confirmations (that's Toast). variant: info | success | warning | error */
 export default function Alert({ variant = "info", children, className = "" }) {
   return (
-    <div className={`border-l-4 px-4 py-3 ${VARIANTS[variant]} ${className}`}>
+    <div className={`border-s-4 px-4 py-3 ${VARIANTS[variant]} ${className}`}>
       <p className={`text-sm ${TEXT_VARIANTS[variant]}`}>{children}</p>
     </div>
   );

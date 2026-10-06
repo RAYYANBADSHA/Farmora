@@ -15,8 +15,10 @@
 
   /* Type */
   --font-display: "Source Serif 4", Georgia, serif;
-  --font-body: "IBM Plex Sans", system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  /* Nastaliq is the fallback for Urdu letters, which the Latin fonts lack;
+     digits and Latin text still use Plex. */
+  --font-body: "IBM Plex Sans", "Noto Nastaliq Urdu", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Nastaliq Urdu", ui-monospace, monospace;
 
   /* Shadows — reserved for true elevation only (dropdowns, modals, toasts).
      Everything in-flow uses borders, not shadows. See design system §7. */
@@ -30,6 +32,32 @@ body {
   background-color: var(--color-paper);
   color: var(--color-ink);
   font-family: var(--font-body);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+/*
+ * Dark mode — same "trading floor ledger" identity as light mode, just
+ * inverted: a deep warm charcoal-teal instead of black, no bluish tech-dark
+ * tones. Every component reads these same custom properties already (no
+ * component uses a raw hex or a gray-* Tailwind class anywhere in the
+ * codebase), so overriding the variables here re-themes the entire app
+ * with zero per-component changes.
+ */
+.dark {
+  --color-ink: #EDE7D9;
+  --color-paper: #14201F;
+  --color-paper-raised: #1B2926;
+  --color-gold: #E0A83E;
+  --color-gold-dark: #F0BE5C;
+  --color-clay: #E2705C;
+  --color-forest: #83AB84;
+  --color-forest-light: #22332A;
+  --color-clay-light: #3A2420;
+  --color-line: #33433F;
+
+  --shadow-float: 0 4px 16px -4px rgb(0 0 0 / 0.4);
+  --shadow-modal: 0 8px 32px -8px rgb(0 0 0 / 0.5);
+  --shadow-toast: 0 4px 16px -4px rgb(0 0 0 / 0.4);
 }
 
 .font-display {
@@ -48,4 +76,34 @@ body {
 
 .pulse-once {
   animation: pulse-once 1.2s ease-out;
+}
+
+/*
+ * Urdu: Nastaliq script needs its own font and much more line height than
+ * Latin text — its letters stack diagonally and clip at normal leading.
+ * Numbers, prices and the mono "ledger" text stay in their Latin fonts.
+ */
+html[lang="ur"] body,
+html[lang="ur"] .font-display {
+  font-family: "Noto Nastaliq Urdu", var(--font-body);
+  line-height: 2;
+}
+
+html[lang="ur"] h1,
+html[lang="ur"] h2,
+html[lang="ur"] h3 {
+  line-height: 1.9;
+}
+
+html[lang="ur"] input,
+html[lang="ur"] select,
+html[lang="ur"] textarea,
+html[lang="ur"] button {
+  font-family: inherit;
+}
+
+/* Urdu has no capitals — uppercase + wide tracking breaks joined letters. */
+html[lang="ur"] .uppercase {
+  text-transform: none;
+  letter-spacing: normal;
 }
