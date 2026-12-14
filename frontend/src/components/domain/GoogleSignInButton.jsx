@@ -5,8 +5,8 @@ import { parseApiError } from "../../utils/parseApiError";
 
 // A public OAuth client ID (safe to ship in frontend code — see
 // backend/config/settings.py GOOGLE_CLIENT_ID for setup instructions).
-// Left unset in a fresh checkout, so this falls back to a clearly-labeled
-// "not set up yet" button rather than a broken one.
+// SocialLoginButtons only renders this once the ID is set; the disabled
+// fallback below is a safety net if it's ever rendered without one.
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID;
 const SCRIPT_ID = "google-identity-services";
 
