@@ -127,6 +127,14 @@ class User(AbstractUser):
     def is_verified_vet(self):
         return self.role == self.Role.VET and self.pvmc_verified
 
+    @classmethod
+    def pending_registration_filter(cls):
+        """Accounts whose signup code was never confirmed. They can't log in,
+        don't hold their email, and are deleted after a day (see
+        delete_unverified_accounts). Staff are created from the CLI and
+        never go through the code step."""
+        return models.Q(email_verified=False, phone_verified=False, is_staff=False)
+
     @property
     def is_registration_verified(self):
         """Has this account confirmed the OTP sent to it at signup?

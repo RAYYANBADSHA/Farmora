@@ -5,6 +5,7 @@ from rest_framework.views import APIView
 
 from .models import ChatConversation, ChatMessage
 from .provider import get_chatbot_provider
+from .scope import REFUSAL, message_is_in_scope
 from .serializers import ChatMessageSerializer, ChatSendSerializer
 
 # Keep the last N turns when building the prompt sent to Gemini — bounds
@@ -22,10 +23,16 @@ class ChatHistoryView(generics.ListAPIView):
 
     serializer_class = ChatMessageSerializer
     permission_classes = [permissions.IsAuthenticated]
+    # Not paginated: messages are oldest-first, so page 1 would be the OLDEST
+    # 20 and the widget would never show recent chats. Instead return the
+    # newest HISTORY_LIMIT messages, in chronological order.
+    pagination_class = None
+    HISTORY_LIMIT = 100
 
     def get_queryset(self):
         conversation, _ = ChatConversation.objects.get_or_create(user=self.request.user)
-        return conversation.messages.all()
+        newest = conversation.messages.order_by("-created_at")[: self.HISTORY_LIMIT]
+        return conversation.messages.filter(id__in=[m.id for m in newest])
 
 
 class ChatSendView(APIView):
@@ -48,18 +55,28 @@ class ChatSendView(APIView):
 
         conversation, _ = ChatConversation.objects.get_or_create(user=request.user)
 
+        content = serializer.validated_data["content"]
+        previous_user_messages = list(
+            conversation.messages.filter(role=ChatMessage.Role.USER)
+            .order_by("-created_at")
+            .values_list("content", flat=True)[:3]
+        )[::-1]
+        in_scope = message_is_in_scope(content, previous_user_messages)
+
         user_message = ChatMessage.objects.create(
             conversation=conversation,
             role=ChatMessage.Role.USER,
-            content=serializer.validated_data["content"],
+            content=content,
         )
 
-        recent = list(conversation.messages.order_by("-created_at")[:MAX_HISTORY_MESSAGES])
-        recent.reverse()
-        history = [{"role": m.role, "content": m.content} for m in recent]
-
-        provider = get_chatbot_provider()
-        result = provider.reply(history)
+        if in_scope:
+            recent = list(conversation.messages.order_by("-created_at")[:MAX_HISTORY_MESSAGES])
+            recent.reverse()
+            history = [{"role": m.role, "content": m.content} for m in recent]
+            result = get_chatbot_provider().reply(history)
+        else:
+            # Off-topic: never sent to Gemini. See chatbot/scope.py.
+            result = {"content": REFUSAL, "is_stub": False}
 
         assistant_message = ChatMessage.objects.create(
             conversation=conversation,

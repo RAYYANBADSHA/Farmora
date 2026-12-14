@@ -184,6 +184,17 @@ export default function DietAdvisor() {
                 <button
                   key={plan.id}
                   onClick={() => {
+                    // Put the animal details this plan was made for back
+                    // into the form, next to its result.
+                    setForm({
+                      animal_type: plan.animal_type,
+                      breed: plan.breed ?? "",
+                      age_months: String(plan.age_months ?? ""),
+                      weight_kg: String(plan.weight_kg ?? ""),
+                      purpose: plan.purpose,
+                      health_status: plan.health_status ?? "HEALTHY",
+                    });
+                    setError("");
                     setResult(plan);
                     window.scrollTo({ top: 0, behavior: "smooth" });
                   }}

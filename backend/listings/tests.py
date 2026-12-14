@@ -188,3 +188,45 @@ class CowListingPhotoGateTests(TestCase):
     @mock.patch("disease_detection.species_gate.species_issues", return_value=([], {}))
     def test_cow_listing_with_cow_first_photo_is_accepted(self, _gate):
         self.assertEqual(self._post("COW").status_code, 201)
+
+
+@override_settings(DISEASE_CATTLE_GATE_ENABLED=False)
+class ListingFieldValidationTests(TestCase):
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        User.objects.create_user(username="vseller", password="p12345678", role=User.Role.TRADER, cnic_number="1")
+        api_login(self.client, "vseller", "p12345678")
+
+    def _post(self, **overrides):
+        payload = {
+            "title": "Healthy Sahiwal", "animal_type": "COW", "age_months": 20, "weight_kg": "250.00",
+            "purpose": "DAIRY", "listing_mode": "FIXED", "starting_price": "50000.00",
+            "city": "Lahore", "location": "Model Town", "uploaded_images": [make_image()],
+        }
+        payload.update(overrides)
+        return self.client.post("/api/listings/", payload, format="multipart")
+
+    def test_junk_location_is_rejected(self):
+        r = self._post(location="1")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("location", r.data)
+
+    def test_junk_breed_is_rejected(self):
+        r = self._post(breed="123")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("breed", r.data)
+
+    def test_overlong_description_is_rejected(self):
+        r = self._post(description="x" * 2001)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("description", r.data)
+
+    def test_listing_without_photo_is_rejected(self):
+        payload = {"uploaded_images": []}
+        r = self._post(**payload)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("uploaded_images", r.data)
+
+    def test_valid_listing_is_accepted(self):
+        self.assertEqual(self._post(breed="Sahiwal", description="Calm, vaccinated.").status_code, 201)

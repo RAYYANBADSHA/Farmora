@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import client from "../../api/client";
 import { useAuth } from "../../context/AuthContext";
-import { parseApiError } from "../../utils/parseApiError";
+import { parseApiError, parseFieldErrors } from "../../utils/parseApiError";
+import { checkPassword, checkText, collectErrors } from "../../utils/validators";
 import Panel from "../ui/Panel";
 import FormField from "../ui/FormField";
 import Button from "../ui/Button";
@@ -13,15 +14,25 @@ export function ChangePasswordPanel({ hasPassword }) {
   const { replaceTokens } = useAuth();
   const [form, setForm] = useState({ current_password: "", new_password: "", new_password_confirm: "" });
   const [error, setError] = useState(null);
+  const [fieldErrors, setFieldErrors] = useState({});
   const [success, setSuccess] = useState(null);
   const [saving, setSaving] = useState(false);
 
-  const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
+  const handleChange = (e) => {
+    setForm({ ...form, [e.target.name]: e.target.value });
+    setFieldErrors((prev) => ({ ...prev, [e.target.name]: null }));
+  };
 
   const submit = async (e) => {
     e.preventDefault();
     setError(null);
     setSuccess(null);
+    const problems = collectErrors({
+      new_password: () => checkPassword(form.new_password),
+      new_password_confirm: () => (form.new_password !== form.new_password_confirm ? "Passwords don't match." : null),
+    });
+    setFieldErrors(problems);
+    if (Object.keys(problems).length) return;
     setSaving(true);
     try {
       const { data } = await client.post("/auth/password/change/", form);
@@ -29,7 +40,13 @@ export function ChangePasswordPanel({ hasPassword }) {
       setForm({ current_password: "", new_password: "", new_password_confirm: "" });
       setSuccess("Password updated. You've been logged out on every other device.");
     } catch (err) {
-      setError(parseApiError(err, "Couldn't update your password."));
+      const { fields, general } = parseFieldErrors(
+        err,
+        ["current_password", "new_password", "new_password_confirm"],
+        "Couldn't update your password.",
+      );
+      setFieldErrors(fields);
+      if (!Object.keys(fields).length) setError(general);
     } finally {
       setSaving(false);
     }
@@ -45,10 +62,10 @@ export function ChangePasswordPanel({ hasPassword }) {
         {error && <Alert variant="error">{error}</Alert>}
         {success && <Alert variant="success">{success}</Alert>}
         {hasPassword && (
-          <FormField label="Current password" type="password" name="current_password" value={form.current_password} onChange={handleChange} required autoComplete="current-password" />
+          <FormField label="Current password" type="password" name="current_password" value={form.current_password} onChange={handleChange} required autoComplete="current-password" error={fieldErrors.current_password} />
         )}
-        <FormField label="New password" type="password" name="new_password" value={form.new_password} onChange={handleChange} required autoComplete="new-password" />
-        <FormField label="Confirm new password" type="password" name="new_password_confirm" value={form.new_password_confirm} onChange={handleChange} required autoComplete="new-password" />
+        <FormField label="New password" type="password" name="new_password" value={form.new_password} onChange={handleChange} required minLength={8} autoComplete="new-password" error={fieldErrors.new_password} hint="At least 8 characters, not only numbers, and not a common password." />
+        <FormField label="Confirm new password" type="password" name="new_password_confirm" value={form.new_password_confirm} onChange={handleChange} required autoComplete="new-password" error={fieldErrors.new_password_confirm} />
         <Button type="submit" isLoading={saving}>
           {hasPassword ? "Change Password" : "Set Password"}
         </Button>
@@ -63,13 +80,31 @@ export function VetApplicationPanel({ onApplied }) {
   const [form, setForm] = useState({ pvmc_license_number: "", specialization: "", consultation_fee: "" });
   const [document, setDocument] = useState(null);
   const [error, setError] = useState(null);
+  const [fieldErrors, setFieldErrors] = useState({});
   const [saving, setSaving] = useState(false);
 
-  const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
+  const handleChange = (e) => {
+    setForm({ ...form, [e.target.name]: e.target.value });
+    setFieldErrors((prev) => ({ ...prev, [e.target.name]: null }));
+  };
 
   const submit = async (e) => {
     e.preventDefault();
     setError(null);
+    const problems = collectErrors({
+      pvmc_license_number: () =>
+        /^[A-Za-z0-9/\- ]{3,30}$/.test(form.pvmc_license_number.trim()) && /\d/.test(form.pvmc_license_number)
+          ? null
+          : "Enter your PVMC registration number as printed on your certificate.",
+      specialization: () => checkText(form.specialization, "Specialization", { min: 3 }),
+      consultation_fee: () =>
+        form.consultation_fee === "" || Number(form.consultation_fee) < 0 || Number(form.consultation_fee) > 50000
+          ? "Consultation fee must be between Rs. 0 and Rs. 50,000."
+          : null,
+      pvmc_document: () => (document ? null : "Attach a photo or PDF of your PVMC certificate."),
+    });
+    setFieldErrors(problems);
+    if (Object.keys(problems).length) return;
     setSaving(true);
     try {
       const data = new FormData();
@@ -80,7 +115,13 @@ export function VetApplicationPanel({ onApplied }) {
       });
       onApplied(updated);
     } catch (err) {
-      setError(parseApiError(err, "Couldn't submit your application."));
+      const { fields, general } = parseFieldErrors(
+        err,
+        ["pvmc_license_number", "specialization", "consultation_fee", "pvmc_document"],
+        "Couldn't submit your application.",
+      );
+      setFieldErrors(fields);
+      if (!Object.keys(fields).length) setError(general);
     } finally {
       setSaving(false);
     }
@@ -108,18 +149,22 @@ export function VetApplicationPanel({ onApplied }) {
           Your account becomes a vet account. You'll appear in the vet directory once an admin verifies your licence.
         </p>
         {error && <Alert variant="error">{error}</Alert>}
-        <FormField label="PVMC licence number" name="pvmc_license_number" value={form.pvmc_license_number} onChange={handleChange} required />
-        <FormField label="Specialization" name="specialization" value={form.specialization} onChange={handleChange} required placeholder="e.g. Large animal medicine" />
-        <FormField label="Consultation fee (PKR)" name="consultation_fee" type="number" min="0" value={form.consultation_fee} onChange={handleChange} required />
+        <FormField label="PVMC licence number" name="pvmc_license_number" value={form.pvmc_license_number} onChange={handleChange} required maxLength={30} error={fieldErrors.pvmc_license_number} />
+        <FormField label="Specialization" name="specialization" value={form.specialization} onChange={handleChange} required maxLength={255} placeholder="e.g. Large animal medicine" error={fieldErrors.specialization} />
+        <FormField label="Consultation fee (PKR)" name="consultation_fee" type="number" min="0" max="50000" value={form.consultation_fee} onChange={handleChange} required error={fieldErrors.consultation_fee} />
         <div>
           <label className="block text-xs font-mono uppercase tracking-wide text-ink/60 mb-1">PVMC licence photo or PDF</label>
           <input
             type="file"
             accept="image/*,application/pdf"
             required
-            onChange={(e) => setDocument(e.target.files[0] ?? null)}
-            className="w-full border border-line bg-paper px-3 py-2 text-sm"
+            onChange={(e) => {
+              setDocument(e.target.files[0] ?? null);
+              setFieldErrors((prev) => ({ ...prev, pvmc_document: null }));
+            }}
+            className={`w-full border bg-paper px-3 py-2 text-sm ${fieldErrors.pvmc_document ? "border-clay" : "border-line"}`}
           />
+          {fieldErrors.pvmc_document && <p className="text-clay text-xs mt-1">{fieldErrors.pvmc_document}</p>}
         </div>
         <div className="flex gap-2">
           <Button type="submit" isLoading={saving} disabled={!document}>

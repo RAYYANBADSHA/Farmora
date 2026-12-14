@@ -4,6 +4,10 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 
 from .models import User
 from .utils import unique_username_from_email
+from .validators import (
+    clean_cnic, clean_consultation_fee, clean_display_name, clean_person_name, clean_pk_phone,
+    clean_pvmc_license, clean_short_text,
+)
 
 
 class RegisterSerializer(serializers.ModelSerializer):
@@ -34,9 +38,13 @@ class RegisterSerializer(serializers.ModelSerializer):
         # login identifier here (and Google sign-in matches on it), so two
         # accounts sharing one would make "which account did I log into?"
         # ambiguous. Case-insensitive, since inboxes are.
-        if User.objects.filter(email__iexact=email).exists():
+        taken = User.objects.filter(email__iexact=email).exclude(User.pending_registration_filter())
+        if taken.exists():
             raise serializers.ValidationError("An account with this email already exists. Try logging in instead.")
         return email
+
+    def validate_full_name(self, value):
+        return clean_person_name(value)
 
     def validate(self, attrs):
         if attrs["password"] != attrs.pop("password_confirm"):
@@ -44,6 +52,24 @@ class RegisterSerializer(serializers.ModelSerializer):
         return attrs
 
     def create(self, validated_data):
+        # Someone signed up with this email before but never entered the
+        # code. Until a code is confirmed the account isn't really
+        # registered, so this signup takes it over: new name, new password,
+        # and RegisterView sends a fresh code.
+        pending = list(
+            User.objects.filter(User.pending_registration_filter(), email__iexact=validated_data["email"])
+            .order_by("-date_joined")
+        )
+        if pending:
+            user, extras = pending[0], pending[1:]
+            for extra in extras:
+                extra.delete()
+            user.email = validated_data["email"]
+            user.first_name = validated_data["full_name"][:150]
+            user.set_password(validated_data["password"])
+            user.save(update_fields=["email", "first_name", "password"])
+            return user
+
         user = User.objects.create_user(
             username=unique_username_from_email(User, validated_data["email"]),
             email=validated_data["email"],
@@ -91,6 +117,36 @@ class UserProfileSerializer(serializers.ModelSerializer):
 
     def get_has_cnic_document(self, obj):
         return bool(obj.cnic_document)
+
+    def validate_phone_number(self, value):
+        phone = clean_pk_phone(value)
+        if phone and User.objects.filter(phone_number=phone).exclude(pk=self.instance.pk if self.instance else None).exists():
+            raise serializers.ValidationError("This phone number is already used by another account.")
+        return phone
+
+    def validate_cnic_number(self, value):
+        cnic = clean_cnic(value)
+        if cnic and User.objects.filter(cnic_number=cnic).exclude(pk=self.instance.pk if self.instance else None).exists():
+            raise serializers.ValidationError("This CNIC is already registered to another account.")
+        return cnic
+
+    def validate_display_name(self, value):
+        return clean_display_name(value)
+
+    def validate_first_name(self, value):
+        return clean_person_name(value) if (value or "").strip() else ""
+
+    def validate_last_name(self, value):
+        return clean_person_name(value) if (value or "").strip() else ""
+
+    def validate_location(self, value):
+        return clean_short_text(value, "Location", required=False)
+
+    def validate_specialization(self, value):
+        return clean_short_text(value, "Specialization", min_length=3, required=False)
+
+    def validate_consultation_fee(self, value):
+        return clean_consultation_fee(value)
 
     def get_has_pvmc_document(self, obj):
         return bool(obj.pvmc_document)
@@ -336,6 +392,15 @@ class VetApplicationSerializer(serializers.Serializer):
     pvmc_document = serializers.FileField()
     specialization = serializers.CharField(max_length=255)
     consultation_fee = serializers.DecimalField(max_digits=10, decimal_places=2, min_value=0)
+
+    def validate_pvmc_license_number(self, value):
+        return clean_pvmc_license(value)
+
+    def validate_specialization(self, value):
+        return clean_short_text(value, "Specialization", min_length=3)
+
+    def validate_consultation_fee(self, value):
+        return clean_consultation_fee(value)
 
     def validate(self, attrs):
         user = self.context["request"].user

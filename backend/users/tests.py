@@ -28,7 +28,7 @@ class RegistrationTests(TestCase):
 
     def test_two_traders_with_blank_phone_and_cnic_both_register(self):
         payload = lambda username, email: {
-            "username": username, "email": email, "full_name": username, "password": "SecurePass123",
+            "username": username, "email": email, "full_name": {"1": "Buyer One", "2": "Buyer Two"}[username[-1]], "password": "SecurePass123",
             "password_confirm": "SecurePass123", "role": "TRADER",
             "phone_number": "", "location": "Lahore", "cnic_number": "", "pvmc_license_number": "",
         }
@@ -220,7 +220,7 @@ class DuplicateEmailTests(TestCase):
     def setUp(self):
         cache.clear()
         self.client = APIClient()
-        User.objects.create_user(username="first", email="taken@test.pk", password="SecurePass123")
+        User.objects.create_user(username="first", email="taken@test.pk", password="SecurePass123", email_verified=True)
 
     def test_registration_with_existing_email_is_rejected_case_insensitively(self):
         r = self.client.post("/api/auth/register/", {

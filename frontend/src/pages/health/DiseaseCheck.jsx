@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import client from "../../api/client";
 import Header from "../../components/layout/Header";
@@ -138,6 +138,7 @@ export default function DiseaseCheck() {
   const [error, setError] = useState(null);
   const [report, setReport] = useState(null);
   const [history, setHistory] = useState([]);
+  const fileInputRef = useRef(null);
 
   useEffect(() => {
     client.get("/disease-detection/mine/").then(({ data }) => setHistory(data.results ?? data)).catch(() => {});
@@ -216,6 +217,7 @@ export default function DiseaseCheck() {
                   type="file"
                   accept="image/*"
                   onChange={handleFileChange}
+                  ref={fileInputRef}
                   required
                   className="w-full border border-line bg-paper px-3 py-2 text-sm"
                 />
@@ -251,7 +253,14 @@ export default function DiseaseCheck() {
                 <button
                   key={r.id}
                   onClick={() => {
+                    // Show the earlier check's photo where uploads preview,
+                    // and clear any picked file so "Analyze" can't re-run
+                    // a different photo against this result.
                     setReport(r);
+                    setPreview(r.image);
+                    setFile(null);
+                    setError(null);
+                    if (fileInputRef.current) fileInputRef.current.value = "";
                     window.scrollTo({ top: 0, behavior: "smooth" });
                   }}
                   className="w-full flex items-center justify-between gap-4 border-b border-line py-3 text-start hover:bg-paper-raised transition"

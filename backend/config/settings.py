@@ -166,6 +166,15 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
+# Slim Docker images ship without /etc/mime.types, so Python can't name these
+# types and media is served as application/octet-stream. With the
+# X-Content-Type-Options: nosniff header, browsers then refuse to show the
+# photo. .jfif is what Windows calls many downloaded JPEGs.
+import mimetypes  # noqa: E402
+
+for _type, _ext in (("image/webp", ".webp"), ("image/jpeg", ".jfif"), ("image/avif", ".avif"), ("image/heic", ".heic")):
+    mimetypes.add_type(_type, _ext)
+
 # Identity/verification documents (CNIC, PVMC license) live here instead of
 # MEDIA_ROOT. This directory is never mounted under any public URL — the
 # only way to read a file from it is through the authenticated

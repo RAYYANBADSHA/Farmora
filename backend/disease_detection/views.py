@@ -70,7 +70,7 @@ class DiseaseCheckView(APIView):
                 result=DiseaseReport.Result.NOT_SCREENED, confidence=0, probabilities={},
                 model_version="species-out-of-scope", is_stub_result=False,
             )
-            return Response(DiseaseReportSerializer(report).data, status=201)
+            return Response(DiseaseReportSerializer(report, context={"request": request}).data, status=201)
 
         # Both providers need a real file path on disk (Vision API reads
         # bytes to upload, the classifier reads via cv2.imread) — write to
@@ -113,7 +113,7 @@ class DiseaseCheckView(APIView):
         # listing=None always — see class docstring.
         report = DiseaseReport.objects.create(uploaded_by=user, listing=None, image=image, **report_data)
 
-        return Response(DiseaseReportSerializer(report).data, status=201)
+        return Response(DiseaseReportSerializer(report, context={"request": request}).data, status=201)
 
     def _run_quality_check(self, image_path):
         try:

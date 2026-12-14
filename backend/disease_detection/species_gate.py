@@ -91,7 +91,12 @@ COCO_COW = 19
 # sheep, elephant, bear, zebra, giraffe.
 COCO_NON_CATTLE = (0, 14, 15, 16, 17, 18, 20, 21, 22, 23)
 
-IMAGENET_ACCEPT = 0.15
+# 0.10, not 0.15: sick cows score low here. An LSD cow covered in spots got
+# 0.12 (ImageNet's top guess was another animal) and a lesion close-up 0.11,
+# while every non-cattle photo tested (goats, camels, people, cats, objects,
+# noise) stayed at or below 0.06. Horses reach 0.40 but are caught by the
+# detector veto below.
+IMAGENET_ACCEPT = 0.10
 IMAGENET_CONFIDENT = 0.80  # at/above this, accept without consulting the detector
 # Veto C (detector-only path). Margins are THIN and were set on a small sample:
 # a real Holstein that ImageNet calls "Walker hound" scores 0.52, an ostrich

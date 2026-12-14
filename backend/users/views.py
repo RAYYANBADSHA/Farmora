@@ -534,7 +534,8 @@ class UserManagementListView(generics.ListAPIView):
     search_fields = ["username", "email"]
 
     def get_queryset(self):
-        return User.objects.filter(is_staff=False).order_by("-date_joined")
+        # Signups that never entered their code aren't accounts yet.
+        return User.objects.filter(is_staff=False).exclude(User.pending_registration_filter()).order_by("-date_joined")
 
 
 class AdminUserDetailView(generics.RetrieveAPIView):

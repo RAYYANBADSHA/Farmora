@@ -30,4 +30,5 @@ app.conf.beat_schedule = {
     "send-appointment-reminders": {"task": "vet.tasks.send_appointment_reminders", "schedule": 5 * 60.0},
     "expire-listings": {"task": "listings.tasks.expire_listings", "schedule": 10 * 60.0},
     "expire-featured-placements": {"task": "payments.tasks.expire_featured_placements", "schedule": 10 * 60.0},
+    "delete-unverified-accounts": {"task": "users.tasks.delete_unverified_accounts", "schedule": 60 * 60.0},
 }

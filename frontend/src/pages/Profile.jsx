@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import client from "../api/client";
-import { parseApiError } from "../utils/parseApiError";
+import { parseApiError, parseFieldErrors } from "../utils/parseApiError";
+import { checkCnic, checkDisplayName, checkPkPhone, checkText, collectErrors } from "../utils/validators";
+
+const PROFILE_FIELDS = ["display_name", "phone_number", "location", "specialization", "consultation_fee", "profile_picture", "cnic_number"];
 import Header from "../components/layout/Header";
 import Panel from "../components/ui/Panel";
 import FormField from "../components/ui/FormField";
@@ -29,6 +32,7 @@ export default function Profile() {
   const [cnicDocument, setCnicDocument] = useState(null);
   const [pvmcDocument, setPvmcDocument] = useState(null);
   const [error, setError] = useState(null);
+  const [fieldErrors, setFieldErrors] = useState({});
   const [success, setSuccess] = useState(null);
   const [saving, setSaving] = useState(false);
   const [savingCnic, setSavingCnic] = useState(false);
@@ -54,12 +58,29 @@ export default function Profile() {
 
   useEffect(load, []);
 
-  const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
+  const handleChange = (e) => {
+    setForm({ ...form, [e.target.name]: e.target.value });
+    setFieldErrors((prev) => ({ ...prev, [e.target.name]: null }));
+  };
 
   const saveProfile = async (e) => {
     e.preventDefault();
     setError(null);
     setSuccess(null);
+    const problems = collectErrors({
+      display_name: () => checkDisplayName(form.display_name),
+      phone_number: () => checkPkPhone(form.phone_number),
+      location: () => checkText(form.location, "Location", { required: false }),
+      ...(profile.role === "VET" && {
+        specialization: () => checkText(form.specialization, "Specialization", { min: 3, required: false }),
+        consultation_fee: () =>
+          form.consultation_fee !== "" && (Number(form.consultation_fee) < 0 || Number(form.consultation_fee) > 50000)
+            ? "Consultation fee must be between Rs. 0 and Rs. 50,000."
+            : null,
+      }),
+    });
+    setFieldErrors(problems);
+    if (Object.keys(problems).length) return;
     setSaving(true);
     try {
       const data = new FormData();
@@ -79,7 +100,9 @@ export default function Profile() {
       setSuccess("Profile updated.");
       reloadProfile();
     } catch (err) {
-      setError(parseApiError(err, "Could not update your profile."));
+      const { fields, general } = parseFieldErrors(err, PROFILE_FIELDS, "Could not update your profile.");
+      setFieldErrors(fields);
+      if (!Object.keys(fields).length) setError(general);
     } finally {
       setSaving(false);
     }
@@ -104,13 +127,18 @@ export default function Profile() {
   const saveCnicNumber = async () => {
     setError(null);
     setSuccess(null);
+    const cnicProblem = checkCnic(form.cnic_number);
+    setFieldErrors((prev) => ({ ...prev, cnic_number: cnicProblem }));
+    if (cnicProblem) return;
     setSavingCnic(true);
     try {
       const { data: updated } = await client.patch("/auth/profile/", { cnic_number: form.cnic_number });
       setProfile(updated);
       setSuccess("CNIC number saved. Upload a document below to submit it for verification.");
     } catch (err) {
-      setError(parseApiError(err, "Could not save CNIC number."));
+      const { fields, general } = parseFieldErrors(err, ["cnic_number"], "Could not save CNIC number.");
+      setFieldErrors((prev) => ({ ...prev, ...fields }));
+      if (!fields.cnic_number) setError(general);
     } finally {
       setSavingCnic(false);
     }
@@ -148,15 +176,16 @@ export default function Profile() {
               value={form.display_name}
               onChange={handleChange}
               maxLength={60}
+              error={fieldErrors.display_name}
               hint="The name other people see on your listings, bids and messages. Leave blank to use your full name."
             />
             <FormField label="Email" value={profile.email} disabled hint="Contact support to change your email." />
-            <FormField label="Phone Number" name="phone_number" value={form.phone_number} onChange={handleChange} />
-            <FormField label="Location" name="location" value={form.location} onChange={handleChange} />
+            <FormField label="Phone Number" name="phone_number" type="tel" inputMode="tel" value={form.phone_number} onChange={handleChange} maxLength={16} placeholder="03001234567" error={fieldErrors.phone_number} hint="Pakistani mobile number. Buyers see it only when they tap “Show number”." />
+            <FormField label="Location" name="location" value={form.location} onChange={handleChange} maxLength={255} error={fieldErrors.location} />
             {profile.role === "VET" && (
               <>
-                <FormField label="Specialization" name="specialization" value={form.specialization} onChange={handleChange} />
-                <FormField label="Consultation Fee (PKR)" name="consultation_fee" type="number" min="0" value={form.consultation_fee} onChange={handleChange} />
+                <FormField label="Specialization" name="specialization" value={form.specialization} onChange={handleChange} maxLength={255} error={fieldErrors.specialization} />
+                <FormField label="Consultation Fee (PKR)" name="consultation_fee" type="number" min="0" max="50000" value={form.consultation_fee} onChange={handleChange} error={fieldErrors.consultation_fee} />
               </>
             )}
             <div>
@@ -193,6 +222,10 @@ export default function Profile() {
                     name="cnic_number"
                     value={form.cnic_number}
                     onChange={handleChange}
+                    inputMode="numeric"
+                    maxLength={15}
+                    placeholder="35202-1234567-1"
+                    error={fieldErrors.cnic_number}
                     className="h-10"
                   />
                 </div>

@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { parseApiError } from "../utils/parseApiError";
+import { parseApiError, parseFieldErrors } from "../utils/parseApiError";
+import { checkPassword, checkPersonName, collectErrors } from "../utils/validators";
 import Header from "../components/layout/Header";
 import Panel from "../components/ui/Panel";
 import FormField from "../components/ui/FormField";
@@ -21,6 +22,7 @@ export default function Register() {
     email: "", full_name: "", password: "", password_confirm: "",
   });
   const [error, setError] = useState(null);
+  const [fieldErrors, setFieldErrors] = useState({});
   const [submitting, setSubmitting] = useState(false);
 
   // Once registration succeeds, this holds {username, otp_channel,
@@ -32,23 +34,35 @@ export default function Register() {
   const [resending, setResending] = useState(false);
   const [resendMessage, setResendMessage] = useState(null);
 
-  const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
+  const handleChange = (e) => {
+    setForm({ ...form, [e.target.name]: e.target.value });
+    setFieldErrors((prev) => ({ ...prev, [e.target.name]: null }));
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError(null);
 
-    if (form.password !== form.password_confirm) {
-      setError("Passwords don't match — check both fields.");
-      return;
-    }
+    const problems = collectErrors({
+      full_name: () => checkPersonName(form.full_name),
+      password: () => checkPassword(form.password),
+      password_confirm: () => (form.password !== form.password_confirm ? "Passwords don't match." : null),
+    });
+    setFieldErrors(problems);
+    if (Object.keys(problems).length) return;
 
     setSubmitting(true);
     try {
       const data = await register(form);
       setPendingVerification(data);
     } catch (err) {
-      setError(parseApiError(err, "Registration didn't go through. Check your details and try again."));
+      const { fields, general } = parseFieldErrors(
+        err,
+        ["email", "full_name", "password", "password_confirm"],
+        "Registration didn't go through. Check your details and try again.",
+      );
+      setFieldErrors(fields);
+      setError(general);
     } finally {
       setSubmitting(false);
     }
@@ -138,9 +152,20 @@ export default function Register() {
             <h1 className="font-display text-2xl text-ink">Create your account</h1>
             {error && <Alert variant="error">{error}</Alert>}
 
-            <FormField label="Email Address" name="email" type="email" value={form.email} onChange={handleChange} required autoComplete="email" />
-            <FormField label="Full Name" name="full_name" value={form.full_name} onChange={handleChange} required autoComplete="name" />
-            <FormField label="Password" name="password" type="password" value={form.password} onChange={handleChange} required autoComplete="new-password" />
+            <FormField label="Email Address" name="email" type="email" value={form.email} onChange={handleChange} required autoComplete="email" maxLength={254} error={fieldErrors.email} />
+            <FormField label="Full Name" name="full_name" value={form.full_name} onChange={handleChange} required autoComplete="name" maxLength={150} error={fieldErrors.full_name} />
+            <FormField
+              label="Password"
+              name="password"
+              type="password"
+              value={form.password}
+              onChange={handleChange}
+              required
+              minLength={8}
+              autoComplete="new-password"
+              error={fieldErrors.password}
+              hint="At least 8 characters, not only numbers, and not a common password."
+            />
             <FormField
               label="Confirm Password"
               name="password_confirm"
@@ -149,7 +174,7 @@ export default function Register() {
               onChange={handleChange}
               required
               autoComplete="new-password"
-              error={form.password_confirm && form.password !== form.password_confirm ? "Passwords don't match" : null}
+              error={fieldErrors.password_confirm || (form.password_confirm && form.password !== form.password_confirm ? "Passwords don't match" : null)}
             />
 
             <label className="flex items-center gap-2 text-sm text-ink/70">

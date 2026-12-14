@@ -28,6 +28,14 @@ export default function ChatWidget() {
   const [loadedOnce, setLoadedOnce] = useState(false);
   const scrollRef = useRef(null);
 
+  // A different account (or a logout) must never see the previous
+  // account's chat: clear everything whenever the signed-in user changes.
+  useEffect(() => {
+    setMessages([]);
+    setLoadedOnce(false);
+    setOpen(false);
+  }, [user?.id]);
+
   useEffect(() => {
     if (open && user && !loadedOnce) {
       loadHistory();

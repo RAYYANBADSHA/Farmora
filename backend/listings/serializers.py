@@ -52,6 +52,24 @@ class ListingValidationMixin:
             raise serializers.ValidationError("Give the listing a title of at least 5 characters.")
         return value.strip()
 
+    def validate_description(self, value):
+        value = (value or "").strip()
+        if len(value) > 2000:
+            raise serializers.ValidationError("Description must be 2,000 characters or less.")
+        return value
+
+    def validate_breed(self, value):
+        value = " ".join((value or "").split())
+        if value and (len(value) < 2 or not any(c.isalpha() for c in value)):
+            raise serializers.ValidationError("Enter a real breed name, or leave it blank.")
+        return value
+
+    def validate_location(self, value):
+        value = " ".join((value or "").split())
+        if len(value) < 2 or not any(c.isalpha() for c in value):
+            raise serializers.ValidationError("Enter the area or village where the animal is.")
+        return value
+
     def validate_starting_price(self, value):
         if not self.MIN_PRICE <= value <= self.MAX_PRICE:
             raise serializers.ValidationError(
