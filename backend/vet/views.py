@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from django.db import transaction
 from django.http import FileResponse, Http404
@@ -86,8 +86,11 @@ class VetSlotsPublicView(generics.ListAPIView):
     permission_classes = [permissions.AllowAny]
 
     def get_queryset(self):
-        return VetSlot.objects.filter(
-            vet_id=self.kwargs["vet_id"], is_booked=False, date__gte=timezone.localdate()
+        # Today's slots only while they haven't ended yet.
+        from django.db.models import Q
+        now = timezone.localtime()
+        return VetSlot.objects.filter(vet_id=self.kwargs["vet_id"], is_booked=False).filter(
+            Q(date__gt=now.date()) | Q(date=now.date(), end_time__gt=now.time())
         )
 
 
@@ -138,10 +141,7 @@ class AppointmentBookView(APIView):
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
 
-        slot = data["slot"]
-        if slot.is_booked:
-            raise ValidationError({"slot": "This slot has just been booked by someone else. Please pick another."})
-        if slot.vet_id == request.user.id:
+        if data["slot"].vet_id == request.user.id:
             raise PermissionDenied("You can't book your own availability.")
 
         listing = None
@@ -149,18 +149,28 @@ class AppointmentBookView(APIView):
             from listings.models import Listing
             listing = Listing.objects.filter(id=data["listing"]).first()
 
-        appointment = Appointment.objects.create(
-            patient=request.user,
-            vet=slot.vet,
-            slot=slot,
-            listing=listing,
-            animal_type=data.get("animal_type", ""),
-            reason=data["reason"],
-            symptom_image=data.get("symptom_image"),
-            consultation_fee=slot.vet.consultation_fee or 0,
-        )
-        slot.is_booked = True
-        slot.save(update_fields=["is_booked"])
+        # Lock the slot row so two people booking it at the same moment
+        # can't both succeed: the second waits, then sees it's taken.
+        with transaction.atomic():
+            slot = VetSlot.objects.select_for_update().select_related("vet").get(pk=data["slot"].pk)
+            if slot.is_booked:
+                raise ValidationError({"slot": "This slot has just been booked by someone else. Please pick another."})
+            slot_end = timezone.make_aware(datetime.combine(slot.date, slot.end_time))
+            if slot_end <= timezone.now():
+                raise ValidationError({"slot": "This slot has already ended. Please pick another time."})
+
+            appointment = Appointment.objects.create(
+                patient=request.user,
+                vet=slot.vet,
+                slot=slot,
+                listing=listing,
+                animal_type=data.get("animal_type", ""),
+                reason=data["reason"],
+                symptom_image=data.get("symptom_image"),
+                consultation_fee=slot.vet.consultation_fee or 0,
+            )
+            slot.is_booked = True
+            slot.save(update_fields=["is_booked"])
 
         notify(
             user=slot.vet,

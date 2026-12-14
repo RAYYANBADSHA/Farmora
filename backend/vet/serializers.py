@@ -44,6 +44,29 @@ class VetSlotSerializer(serializers.ModelSerializer):
         fields = ["id", "vet", "date", "start_time", "end_time", "is_booked"]
         read_only_fields = ["id", "vet", "is_booked"]
 
+    def validate(self, attrs):
+        from datetime import datetime
+
+        from django.utils import timezone
+
+        date, start, end = attrs["date"], attrs["start_time"], attrs["end_time"]
+        if end <= start:
+            raise serializers.ValidationError(
+                "End time must be after start time. For a slot after midnight, add it on the next day."
+            )
+        if timezone.make_aware(datetime.combine(date, start)) <= timezone.now():
+            raise serializers.ValidationError("That time has already passed. Pick a future date and time.")
+        request = self.context.get("request")
+        if request is not None:
+            clash = VetSlot.objects.filter(
+                vet=request.user, date=date, start_time__lt=end, end_time__gt=start,
+            ).first()
+            if clash:
+                raise serializers.ValidationError(
+                    f"This overlaps your {clash.start_time:%H:%M}–{clash.end_time:%H:%M} slot on {clash.date}."
+                )
+        return attrs
+
 
 class PrescriptionSerializer(serializers.ModelSerializer):
     # The PDF lives on private storage with no public URL — this only says

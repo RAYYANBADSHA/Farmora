@@ -483,3 +483,59 @@ class PeerToPeerRoomTests(APITestCase):
         # A room left over from another provider is replaced, once, for both.
         self.assertTrue(rooms["vet"]["room_id"].startswith("p2p-"))
         self.assertEqual(rooms["vet"]["room_id"], rooms["patient"]["room_id"])
+
+
+class SlotRulesTests(APITestCase):
+    """Vets can't publish impossible or clashing slots, and nobody can book
+    a slot whose time has already gone."""
+
+    def setUp(self):
+        self.vet = User.objects.create_user(
+            username="drvet", password="pass12345", role=User.Role.VET,
+            pvmc_verified=True, consultation_fee=Decimal("1500"),
+        )
+        self.patient = User.objects.create_user(username="farmer1", password="pass12345", role=User.Role.TRADER)
+        self.client.force_authenticate(self.vet)
+
+    def _add(self, date, start, end):
+        return self.client.post(reverse("vet:my-slots"), {"date": str(date), "start_time": start, "end_time": end})
+
+    def test_valid_slot_is_created(self):
+        self.assertEqual(self._add(_future_date(), "10:00", "10:30").status_code, 201)
+
+    def test_end_must_be_after_start(self):
+        response = self._add(_future_date(), "10:00", "09:00")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("End time must be after start time", str(response.data))
+        self.assertEqual(self._add(_future_date(), "10:00", "10:00").status_code, 400)
+
+    def test_past_slots_are_refused(self):
+        response = self._add(timezone.localdate() - timedelta(days=1), "10:00", "10:30")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("already passed", str(response.data))
+
+    def test_overlapping_and_duplicate_slots_are_refused(self):
+        self._add(_future_date(), "10:00", "10:30")
+        overlap = self._add(_future_date(), "10:15", "10:45")
+        self.assertEqual(overlap.status_code, 400)
+        self.assertIn("overlaps", str(overlap.data))
+        self.assertEqual(self._add(_future_date(), "10:00", "10:30").status_code, 400)  # was a 500 before
+        self.assertEqual(self._add(_future_date(), "10:30", "11:00").status_code, 201)  # back-to-back is fine
+
+    def test_ended_slots_are_hidden_and_cannot_be_booked(self):
+        ended = VetSlot.objects.create(
+            vet=self.vet, date=timezone.localdate() - timedelta(days=1), start_time=time(10, 0), end_time=time(10, 30),
+        )
+        upcoming = VetSlot.objects.create(vet=self.vet, date=_future_date(), start_time=time(10, 0), end_time=time(10, 30))
+        listed = self.client.get(reverse("vet:vet-slots-public", args=[self.vet.id])).data
+        rows = listed["results"] if isinstance(listed, dict) else listed
+        ids = {row["id"] for row in rows}
+        self.assertIn(str(upcoming.id), ids)
+        self.assertNotIn(str(ended.id), ids)
+
+        self.client.force_authenticate(self.patient)
+        response = self.client.post(reverse("vet:appointment-book"), {"slot": str(ended.id), "reason": "Too late"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("already ended", str(response.data))
+        ended.refresh_from_db()
+        self.assertFalse(ended.is_booked)
