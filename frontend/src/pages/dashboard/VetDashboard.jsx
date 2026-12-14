@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import client from "../../api/client";
 import Header from "../../components/layout/Header";
 import DashboardShell from "../../components/layout/DashboardShell";
@@ -73,6 +74,7 @@ function PrescriptionForm({ appointmentId, onDone }) {
 }
 
 function ConsultationCard({ appointment, onAction, refresh }) {
+  const navigate = useNavigate();
   const [showPrescriptionForm, setShowPrescriptionForm] = useState(false);
   const [declining, setDeclining] = useState(false);
   const [reason, setReason] = useState("");
@@ -119,7 +121,14 @@ function ConsultationCard({ appointment, onAction, refresh }) {
           )}
           {appointment.status === "CONFIRMED" && (
             <>
-              <Button size="compact" onClick={() => onAction(appointment.id, "complete")}>
+              {appointment.payment_status === "PAID" ? (
+                <Button size="compact" onClick={() => navigate(`/consultation/${appointment.id}/room`)}>
+                  Join Consultation
+                </Button>
+              ) : (
+                <p className="text-xs text-ink/50 max-w-[10rem]">Video call unlocks once the patient pays.</p>
+              )}
+              <Button size="compact" variant="secondary" onClick={() => onAction(appointment.id, "complete")}>
                 Mark Complete
               </Button>
               {!declining && (

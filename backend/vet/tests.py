@@ -1,13 +1,23 @@
+from datetime import time, timedelta
 from decimal import Decimal
+from unittest import mock
 
-from django.test import override_settings
+from asgiref.sync import async_to_sync
+from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from payments.models import Payment
 from payments.services import settle_payment
 from users.models import User
 from .models import Appointment, VetSlot
+from .video import DailyVideoRoomProvider
+
+
+def _future_date(days=7):
+    """A slot date that is always ahead of the clock the suite runs on."""
+    return timezone.localdate() + timedelta(days=days)
 
 
 class VetVisibilityTests(APITestCase):
@@ -39,7 +49,7 @@ class BookingFlowTests(APITestCase):
             pvmc_verified=True, consultation_fee=Decimal("1500"),
         )
         self.patient = User.objects.create_user(username="farmer1", password="pass12345", role=User.Role.TRADER)
-        self.slot = VetSlot.objects.create(vet=self.vet, date="2026-09-01", start_time="10:00", end_time="10:30")
+        self.slot = VetSlot.objects.create(vet=self.vet, date=_future_date(), start_time="10:00", end_time="10:30")
 
     def test_booking_requires_login(self):
         response = self.client.post(reverse("vet:appointment-book"), {"slot": str(self.slot.id), "reason": "Lame leg"})
@@ -75,7 +85,7 @@ class AppointmentLifecycleTests(APITestCase):
             pvmc_verified=True, consultation_fee=Decimal("1500"),
         )
         self.patient = User.objects.create_user(username="farmer1", password="pass12345", role=User.Role.TRADER)
-        self.slot = VetSlot.objects.create(vet=self.vet, date="2026-09-01", start_time="10:00", end_time="10:30")
+        self.slot = VetSlot.objects.create(vet=self.vet, date=_future_date(), start_time="10:00", end_time="10:30")
         self.appointment = Appointment.objects.create(
             patient=self.patient, vet=self.vet, slot=self.slot, reason="Lame leg", consultation_fee=Decimal("1500"),
         )
@@ -262,3 +272,214 @@ class SavedVetTests(APITestCase):
         # since VetDetailView/VetListView still won't surface an
         # unverified vet anywhere the save button would appear.
         self.assertEqual(response.status_code, 201)
+
+
+class VideoRoomAccessTests(APITestCase):
+    """Only the appointment's own patient and vet may get a way into its
+    video room, and only while the consultation is confirmed, paid and
+    not yet over."""
+
+    def setUp(self):
+        self.vet = User.objects.create_user(
+            username="drvet", password="pass12345", role=User.Role.VET,
+            pvmc_verified=True, consultation_fee=Decimal("1500"),
+        )
+        self.patient = User.objects.create_user(username="farmer1", password="pass12345", role=User.Role.TRADER)
+        self.stranger = User.objects.create_user(username="nosy", password="pass12345", role=User.Role.TRADER)
+        self.slot = VetSlot.objects.create(vet=self.vet, date=_future_date(), start_time="10:00", end_time="10:30")
+        self.appointment = Appointment.objects.create(
+            patient=self.patient, vet=self.vet, slot=self.slot, reason="Lame leg",
+            consultation_fee=Decimal("1500"), status=Appointment.Status.CONFIRMED,
+            payment_status=Appointment.PaymentStatus.PAID,
+        )
+
+    def _room(self, user):
+        self.client.force_authenticate(user)
+        return self.client.get(reverse("vet:appointment-room", args=[self.appointment.id]))
+
+    def test_patient_and_vet_get_the_same_room(self):
+        patient_room = self._room(self.patient)
+        vet_room = self._room(self.vet)
+        self.assertEqual(patient_room.status_code, 200)
+        self.assertEqual(vet_room.status_code, 200)
+        self.assertEqual(patient_room.data["room_id"], vet_room.data["room_id"])
+        self.appointment.refresh_from_db()
+        self.assertEqual(self.appointment.video_room_id, patient_room.data["room_id"])
+
+    def test_other_users_are_blocked(self):
+        self.assertEqual(self._room(self.stranger).status_code, 404)
+
+    def test_logged_out_users_are_blocked(self):
+        response = self.client.get(reverse("vet:appointment-room", args=[self.appointment.id]))
+        self.assertEqual(response.status_code, 401)
+
+    def test_room_closes_after_the_slot_has_ended(self):
+        self.slot.date = timezone.localdate() - timedelta(days=2)
+        self.slot.save()
+        response = self._room(self.patient)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("ended", str(response.data["detail"]))
+
+
+class DailyVideoRoomProviderTests(APITestCase):
+    """The real Daily.co provider, with Daily's HTTP API mocked out."""
+
+    def setUp(self):
+        self.vet = User.objects.create_user(username="drvet", password="pass12345", role=User.Role.VET, pvmc_verified=True)
+        self.patient = User.objects.create_user(username="farmer1", password="pass12345", role=User.Role.TRADER)
+        slot = VetSlot.objects.create(vet=self.vet, date=_future_date(), start_time=time(23, 45), end_time=time(0, 15))
+        self.appointment = Appointment.objects.create(
+            patient=self.patient, vet=self.vet, slot=slot, reason="Cough", consultation_fee=Decimal("1500"),
+            video_room_id="https://farmora.daily.co/farmora-abc123",
+        )
+        self.provider = DailyVideoRoomProvider("test-key")
+
+    def _response(self, payload, status=200):
+        return mock.Mock(status_code=status, json=mock.Mock(return_value=payload), text="")
+
+    def test_room_is_private_two_person_and_expires_after_the_slot(self):
+        with mock.patch("vet.video.requests.post", return_value=self._response({"url": "https://farmora.daily.co/farmora-x"})) as post:
+            room = self.provider.create_room(self.appointment)
+        self.assertEqual(room["room_id"], "https://farmora.daily.co/farmora-x")
+        payload = post.call_args.kwargs["json"]
+        self.assertEqual(payload["privacy"], "private")
+        self.assertEqual(payload["properties"]["max_participants"], 2)
+        self.assertTrue(payload["properties"]["enable_screenshare"])
+        # Slot crosses midnight: the room must outlive the next-day end time.
+        self.assertEqual(
+            payload["properties"]["exp"],
+            int((self.appointment.ends_at + timedelta(hours=1)).timestamp()),
+        )
+        self.assertGreater(self.appointment.ends_at, self.appointment.starts_at)
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer test-key")
+
+    def test_only_the_vet_gets_owner_rights(self):
+        with mock.patch("vet.video.requests.post", return_value=self._response({"token": "tok"})) as post:
+            vet_join = self.provider.get_join_token(self.appointment, self.vet)
+            self.provider.get_join_token(self.appointment, self.patient)
+        vet_props = post.call_args_list[0].kwargs["json"]["properties"]
+        patient_props = post.call_args_list[1].kwargs["json"]["properties"]
+        self.assertTrue(vet_props["is_owner"])
+        self.assertFalse(patient_props["is_owner"])
+        self.assertEqual(vet_props["room_name"], "farmora-abc123")
+        self.assertEqual(vet_join["join_url"], "https://farmora.daily.co/farmora-abc123?t=tok")
+        self.assertTrue(vet_join["embeddable"])
+
+    def test_daily_errors_become_provider_errors(self):
+        from .video import VideoProviderError
+        with mock.patch("vet.video.requests.post", return_value=self._response({}, status=400)):
+            with self.assertRaises(VideoProviderError):
+                self.provider.create_room(self.appointment)
+
+
+class ConsultationSignalingTests(TransactionTestCase):
+    """The WebSocket that sets up Farmora's own (p2p) video calls."""
+
+    def setUp(self):
+        self.vet = User.objects.create_user(username="drvet", password="pass12345", role=User.Role.VET, pvmc_verified=True)
+        self.patient = User.objects.create_user(username="farmer1", password="pass12345", role=User.Role.TRADER)
+        self.stranger = User.objects.create_user(username="nosy", password="pass12345", role=User.Role.TRADER)
+        now = timezone.localtime()
+        slot = VetSlot.objects.create(
+            vet=self.vet, date=now.date(), start_time=time(0, 0), end_time=time(23, 59),
+        )
+        self.appointment = Appointment.objects.create(
+            patient=self.patient, vet=self.vet, slot=slot, reason="Cough", consultation_fee=Decimal("1500"),
+            status=Appointment.Status.CONFIRMED, payment_status=Appointment.PaymentStatus.PAID,
+        )
+
+    def _connect(self, user):
+        from channels.testing import WebsocketCommunicator
+        from rest_framework_simplejwt.tokens import AccessToken
+
+        from config.asgi import application
+        token = f"?token={AccessToken.for_user(user)}" if user else ""
+        return WebsocketCommunicator(application, f"/ws/consultation/{self.appointment.id}/{token}")
+
+    def test_vet_and_patient_can_exchange_setup_messages(self):
+        async def scenario():
+            vet = self._connect(self.vet)
+            await vet.connect()
+            self.assertEqual((await vet.receive_json_from())["type"], "welcome")
+
+            patient = self._connect(self.patient)
+            await patient.connect()
+            self.assertEqual(await patient.receive_json_from(), {"type": "welcome", "role": "patient"})
+            self.assertEqual(await vet.receive_json_from(), {"type": "peer-joined", "role": "patient"})
+
+            await vet.send_json_to({"type": "offer", "sdp": "v=0 offer"})
+            self.assertEqual(await patient.receive_json_from(), {"type": "offer", "sdp": "v=0 offer", "from": "vet"})
+            await patient.send_json_to({"type": "answer", "sdp": "v=0 answer"})
+            self.assertEqual((await vet.receive_json_from())["sdp"], "v=0 answer")
+            # Senders never get their own messages back; unknown types are dropped.
+            await patient.send_json_to({"type": "something-else"})
+            self.assertTrue(await patient.receive_nothing())
+            self.assertTrue(await vet.receive_nothing())
+
+            await patient.disconnect()
+            self.assertEqual(await vet.receive_json_from(), {"type": "peer-left", "role": "patient"})
+            await vet.disconnect()
+
+        async_to_sync(scenario)()
+
+    def _assert_refused(self, user, expected_text):
+        async def scenario():
+            ws = self._connect(user)
+            await ws.connect()
+            message = await ws.receive_json_from()
+            self.assertEqual(message["type"], "error")
+            self.assertIn(expected_text, message["detail"])
+            self.assertEqual((await ws.receive_output())["type"], "websocket.close")
+            await ws.disconnect()
+
+        async_to_sync(scenario)()
+
+    def test_other_users_are_refused(self):
+        self._assert_refused(self.stranger, "don't have access")
+
+    def test_logged_out_users_are_refused(self):
+        self._assert_refused(None, "log in")
+
+    def test_unpaid_consultations_are_refused(self):
+        Appointment.objects.filter(pk=self.appointment.pk).update(payment_status=Appointment.PaymentStatus.UNPAID)
+        self._assert_refused(self.patient, "Payment")
+
+    def test_second_tab_takes_over_from_the_first(self):
+        async def scenario():
+            first = self._connect(self.patient)
+            await first.connect()
+            await first.receive_json_from()
+            second = self._connect(self.patient)
+            await second.connect()
+            await second.receive_json_from()
+            self.assertEqual(await first.receive_json_from(), {"type": "replaced"})
+            await first.disconnect()
+            await second.disconnect()
+
+        async_to_sync(scenario)()
+
+
+@override_settings(VIDEO_PROVIDER="p2p")
+class PeerToPeerRoomTests(APITestCase):
+    def test_join_info_for_p2p_calls(self):
+        vet = User.objects.create_user(username="drvet", password="pass12345", role=User.Role.VET, pvmc_verified=True)
+        patient = User.objects.create_user(username="farmer1", password="pass12345", role=User.Role.TRADER)
+        slot = VetSlot.objects.create(vet=vet, date=_future_date(), start_time="10:00", end_time="10:30")
+        appointment = Appointment.objects.create(
+            patient=patient, vet=vet, slot=slot, reason="Cough", consultation_fee=Decimal("1500"),
+            status=Appointment.Status.CONFIRMED, payment_status=Appointment.PaymentStatus.PAID,
+            video_room_id="https://farmora.daily.co/old-daily-room",
+        )
+        rooms = {}
+        for name, user in (("vet", vet), ("patient", patient)):
+            self.client.force_authenticate(user)
+            response = self.client.get(reverse("vet:appointment-room", args=[appointment.id]))
+            self.assertEqual(response.status_code, 200)
+            rooms[name] = response.data
+        self.assertEqual(rooms["vet"]["provider"], "p2p")
+        self.assertEqual(rooms["vet"]["role"], "vet")
+        self.assertEqual(rooms["patient"]["role"], "patient")
+        self.assertEqual(rooms["vet"]["signaling_path"], f"/ws/consultation/{appointment.id}/")
+        # A room left over from another provider is replaced, once, for both.
+        self.assertTrue(rooms["vet"]["room_id"].startswith("p2p-"))
+        self.assertEqual(rooms["vet"]["room_id"], rooms["patient"]["room_id"])

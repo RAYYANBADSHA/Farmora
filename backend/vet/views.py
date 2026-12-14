@@ -25,7 +25,7 @@ from .serializers import (
     VetPublicSerializer,
     VetSlotSerializer,
 )
-from .video import VideoProviderError, get_video_provider
+from .video import ROOM_GRACE_AFTER_END, VideoProviderError, get_video_provider
 from payments.services import request_consultation_refund
 
 # Patients get their fee back if they cancel at least this long before the
@@ -377,6 +377,8 @@ class VideoRoomView(APIView):
             raise ValidationError({"detail": "This consultation isn't confirmed yet."})
         if appointment.payment_status != Appointment.PaymentStatus.PAID:
             raise ValidationError({"detail": "Payment is required before joining the consultation."})
+        if timezone.now() > appointment.ends_at + ROOM_GRACE_AFTER_END:
+            raise ValidationError({"detail": "This consultation's time slot has ended, so its video room is closed."})
         provider = get_video_provider()
         try:
             if not provider.owns_room(appointment.video_room_id):

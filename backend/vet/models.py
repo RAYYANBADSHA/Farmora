@@ -118,6 +118,18 @@ class Appointment(models.Model):
         from django.utils import timezone
         return timezone.make_aware(datetime.combine(self.slot.date, self.slot.start_time))
 
+    @property
+    def ends_at(self):
+        """The slot's end as an aware datetime; a slot that crosses
+        midnight ends on the following day."""
+        from datetime import datetime, timedelta
+
+        from django.utils import timezone
+        end = timezone.make_aware(datetime.combine(self.slot.date, self.slot.end_time))
+        if end <= self.starts_at:
+            end += timedelta(days=1)
+        return end
+
 
 class Prescription(models.Model):
     """

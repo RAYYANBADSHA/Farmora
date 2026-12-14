@@ -34,3 +34,9 @@ CELERY_TASK_EAGER_PROPAGATES = True
 
 # The manifest storage needs `collectstatic` to have run; tests don't.
 STORAGES = {**STORAGES, "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"}}
+
+# Never call the real video service from tests: the stub provider needs no
+# network and no account, whatever VIDEO_PROVIDER/DAILY_API_KEY .env sets.
+# The Daily provider itself is covered by vet/tests.py with mocked HTTP.
+VIDEO_PROVIDER = "stub"
+DAILY_API_KEY = ""

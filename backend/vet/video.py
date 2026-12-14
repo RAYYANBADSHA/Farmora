@@ -13,6 +13,13 @@ Daily key is set) — free with no account. On the public meet.jit.si
 server, the first person in a room is asked to sign in, and embedding is
 limited, so the call opens in a new tab there.
 
+PeerToPeerVideoRoomProvider (VIDEO_PROVIDER=p2p) — Farmora's own call: the
+two browsers connect directly to each other over WebRTC, and the existing
+Channels WebSocket (vet/consumers.py) only passes the connection set-up
+messages between them. Free, no third-party account, works inside the
+page. Public STUN only (no paid TURN relay), so it suits one machine or
+one network best; very strict networks may block a direct connection.
+
 StubVideoRoomProvider (VIDEO_PROVIDER=stub) — no real video, for offline
 demos and tests.
 """
@@ -23,9 +30,22 @@ from datetime import timedelta
 
 import requests
 from django.conf import settings
-from django.utils import timezone
 
 logger = logging.getLogger(__name__)
+
+
+# A room stays open this long after its slot ends (consultations overrun).
+# Shared by every provider and by VideoRoomView's "has it ended?" check.
+ROOM_GRACE_AFTER_END = timedelta(hours=1)
+
+
+# The room opens this long before the slot starts (joining a bit early).
+ROOM_OPENS_BEFORE_START = timedelta(minutes=30)
+
+
+def room_window(appointment):
+    """(opens, closes) — when this appointment's video room may be used."""
+    return appointment.starts_at - ROOM_OPENS_BEFORE_START, appointment.ends_at + ROOM_GRACE_AFTER_END
 
 
 class VideoProviderError(Exception):
@@ -54,10 +74,6 @@ def _display_name(appointment, user):
 class DailyVideoRoomProvider(VideoRoomProvider):
     name = "daily"
     API = "https://api.daily.co/v1"
-    # Rooms stay usable this long after the slot's end time (consultations
-    # overrun), and open this long before its start (joining a bit early).
-    GRACE_AFTER = timedelta(hours=1)
-    OPEN_BEFORE = timedelta(minutes=30)
 
     def __init__(self, api_key):
         self.api_key = api_key
@@ -78,13 +94,7 @@ class DailyVideoRoomProvider(VideoRoomProvider):
         return response.json()
 
     def _window(self, appointment):
-        from datetime import datetime
-
-        start = appointment.starts_at
-        end = timezone.make_aware(datetime.combine(appointment.slot.date, appointment.slot.end_time))
-        if end <= start:  # slot crossing midnight
-            end += timedelta(days=1)
-        return start - self.OPEN_BEFORE, end + self.GRACE_AFTER
+        return room_window(appointment)
 
     def create_room(self, appointment) -> dict:
         _, closes = self._window(appointment)
@@ -164,6 +174,33 @@ class JitsiVideoRoomProvider(VideoRoomProvider):
         }
 
 
+class PeerToPeerVideoRoomProvider(VideoRoomProvider):
+    name = "p2p"
+    PREFIX = "p2p-"
+
+    def create_room(self, appointment) -> dict:
+        return {"room_id": f"{self.PREFIX}{secrets.token_hex(8)}", "provider": self.name}
+
+    def owns_room(self, room_id) -> bool:
+        return bool(room_id) and room_id.startswith(self.PREFIX)
+
+    def get_join_token(self, appointment, user) -> dict:
+        opens, _ = room_window(appointment)
+        return {
+            "room_id": appointment.video_room_id,
+            "provider": self.name,
+            "embeddable": True,
+            "display_name": _display_name(appointment, user),
+            "opens_at": opens.isoformat(),
+            # Who starts the connection: always the vet, so the two
+            # browsers never both send an offer at once.
+            "role": "vet" if user.id == appointment.vet_id else "patient",
+            "signaling_path": f"/ws/consultation/{appointment.id}/",
+            "ice_servers": getattr(settings, "VIDEO_P2P_ICE_SERVERS", []),
+            "token": None,
+        }
+
+
 class StubVideoRoomProvider(VideoRoomProvider):
     """Deterministic, no-external-calls implementation for offline demos
     and tests."""
@@ -195,6 +232,8 @@ def get_video_provider() -> VideoRoomProvider:
         provider = "jitsi"
     if provider == "jitsi":
         return JitsiVideoRoomProvider(getattr(settings, "JITSI_DOMAIN", "meet.jit.si"))
+    if provider == "p2p":
+        return PeerToPeerVideoRoomProvider()
     if provider == "stub":
         return StubVideoRoomProvider()
     raise NotImplementedError(f"Unknown VIDEO_PROVIDER: {provider}")

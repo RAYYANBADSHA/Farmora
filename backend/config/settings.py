@@ -59,12 +59,17 @@ INSTALLED_APPS = [
 
 # Video calling provider for Vet-on-Demand — see vet/video.py. "daily"
 # embeds the call in the page (needs DAILY_API_KEY); "jitsi" is free with
-# no key and opens a new tab; "stub" runs the flow with no real video.
+# no key and opens a new tab; "p2p" is Farmora's own free in-page call
+# (no account needed); "stub" runs the flow with no real video.
 VIDEO_PROVIDER = config("VIDEO_PROVIDER", default="jitsi")
 JITSI_DOMAIN = config("JITSI_DOMAIN", default="meet.jit.si")
 # Daily.co (VIDEO_PROVIDER=daily): in-page calls. Free account at
 # dashboard.daily.co → Developers → API key. Without a key, Jitsi is used.
 DAILY_API_KEY = config("DAILY_API_KEY", default="")
+# VIDEO_PROVIDER=p2p: Farmora's own browser-to-browser call (vet/consumers.py
+# carries the set-up messages). STUN lets browsers on different networks
+# find each other; Google's public STUN server is free and needs no key.
+VIDEO_P2P_ICE_SERVERS = [{"urls": ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]}]
 
 # AI Chatbot (Farmora Bot) — see chatbot/provider.py. Leave blank to run
 # on the disclosed stub provider (no external calls, honest placeholder
